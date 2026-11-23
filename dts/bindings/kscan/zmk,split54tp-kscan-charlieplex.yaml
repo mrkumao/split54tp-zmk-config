@@ -1,0 +1,40 @@
+# Copyright (c) 2023 The ZMK Contributors
+# SPDX-License-Identifier: MIT
+#
+# ★ 2026-11-23 split54tp: ゴーストを捨てる charlieplex のキースキャン (src/kscan/kscan_charlieplex_noghost.c)。
+#   ZMK 641514a の app/module/dts/bindings/kscan/zmk,kscan-gpio-charlieplex.yaml と同じ項目に、matrix-transform を足した。
+#   keyboard-project/docs/rev7-修正計画.md 手順 276
+
+description: GPIO keyboard charlieplex matrix controller with ghost-key suppression (split54tp)
+
+compatible: "zmk,split54tp-kscan-charlieplex"
+
+include: kscan.yaml
+
+properties:
+  gpios:
+    type: phandle-array
+    required: true
+  interrupt-gpios:
+    type: phandle-array
+  debounce-press-ms:
+    type: int
+    default: 5
+    description: Debounce time for key press in milliseconds. Use 0 for eager debouncing.
+  debounce-release-ms:
+    type: int
+    default: 5
+    description: Debounce time for key release in milliseconds.
+  debounce-scan-period-ms:
+    type: int
+    default: 1
+    description: Time between reads in milliseconds when any key is pressed.
+  poll-period-ms:
+    type: int
+    default: 1
+    description: Time between reads in milliseconds
+  matrix-transform:
+    type: phandle
+    description: |
+      split54tp: キーがある位置の一覧として使う matrix transform (map と row-offset / col-offset)。
+      ゴーストとほかのキーの見分けに使う。無いと全部の位置にキーがあるとみなす (よけいに捨てる)。

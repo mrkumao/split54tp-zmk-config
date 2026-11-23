@@ -123,7 +123,19 @@
     };
 
     kscan0: kscan {
-        compatible = "zmk,kscan-gpio-charlieplex";
+        /*
+         * ★ 2026-11-23 ゴーストを捨てる自作のキースキャンに替えた (前は "zmk,kscan-gpio-charlieplex")。
+         *   素早く 5 → 1 と打つと Q、5 → 2 と打つと S が出た (5 = RC(3,2) と 1 = RC(2,6) の鎖で RC(3,6) = Q が読める)。
+         *   中身は ZMK の charlieplex ドライバと同じで、送る前にゴーストの判定を足しただけ。項目 (gpios など) も同じ。
+         *   代償: 鎖になる 2 キーを押したまま、そのゴーストの位置のキーを本当に押しても、鎖が切れるまで出ない
+         *   (例: 5 と 1 を押したまま Q。5 か 1 を離したとき Q をまだ押していれば、そこで出る)。
+         *   matrix-transform = キーがある位置の一覧 (下の map。右は col-offset 7 をドライバが引く)。ゴーストと本物の見分けに使う。
+         *   元に戻すときは compatible を "zmk,kscan-gpio-charlieplex" にして、matrix-transform の行を消す。
+         *   src/kscan/kscan_charlieplex_noghost.c、include/split54tp/charlieplex_ghost.h、
+         *   keyboard-project/docs/rev7-修正計画.md 手順 276
+         */
+        compatible = "zmk,split54tp-kscan-charlieplex";
+        matrix-transform = <&default_transform>;
         wakeup-source;
 
         /*

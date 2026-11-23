@@ -7,6 +7,10 @@
 #   ライセンスは src/pointing/lpps.c の先頭と src/pointing/lpps.LICENSE.txt
 target_sources_ifdef(CONFIG_SPLIT54TP_LPPS app PRIVATE src/pointing/lpps.c)
 
+# ★ 2026-11-23 ゴーストを捨てる charlieplex のキースキャン (ZMK 641514a の kscan_gpio_charlieplex.c をもとに手を入れたもの)。左右とも
+#   判定は include/split54tp/charlieplex_ghost.h。keyboard-project/docs/rev7-修正計画.md 手順 276
+target_sources_ifdef(CONFIG_SPLIT54TP_KSCAN_CHARLIEPLEX app PRIVATE src/kscan/kscan_charlieplex_noghost.c)
+
 # 押した側の LPPS を校正する behavior。ペリフェラル (左) でも実行されるので左右ともコンパイルする
 target_sources_ifdef(CONFIG_SPLIT54TP_TP_CALIB_LOCAL app PRIVATE src/behaviors/behavior_tp_calib_local.c)
 

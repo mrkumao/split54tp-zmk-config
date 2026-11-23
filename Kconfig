@@ -9,6 +9,7 @@ DT_COMPAT_ZMK_BEHAVIOR_TP_FIX := zmk,behavior-tp-fix
 DT_COMPAT_ZMK_INPUT_PROCESSOR_TP_DRIFT := zmk,input-processor-tp-drift
 DT_COMPAT_LPPS := lpps
 DT_COMPAT_ZMK_SPLIT54TP_OS_LAYERS := zmk,split54tp-os-layers
+DT_COMPAT_ZMK_SPLIT54TP_KSCAN_CHARLIEPLEX := zmk,split54tp-kscan-charlieplex
 
 # ★ 2026-11-14 取り込んだ LPPS のドライバ (src/pointing/lpps.c、zmk-driver-lpps 7a4a67c をもとに手を入れたもの)。
 #   上流のドライバは config/split54tp.conf の CONFIG_LPPS=n でビルドから外す。devicetree の compatible "lpps" と binding は上流のまま。
@@ -110,3 +111,13 @@ config SPLIT54TP_OS_LAYERS
     bool
     default $(dt_compat_enabled,$(DT_COMPAT_ZMK_SPLIT54TP_OS_LAYERS))
     depends on ZMK_BLE
+
+# ★ 2026-11-23 ゴーストを捨てる charlieplex のキースキャン (src/kscan/kscan_charlieplex_noghost.c)。
+#   split54tp.dtsi の kscan0 の compatible をこれにすると、ZMK の charlieplex ドライバの代わりにビルドされる (左右とも)。
+#   ZMK のドライバが選んでいたデバウンス (ZMK_DEBOUNCE) と GPIO をここで選ぶ。keyboard-project/docs/rev7-修正計画.md 手順 276
+config SPLIT54TP_KSCAN_CHARLIEPLEX
+    bool
+    default $(dt_compat_enabled,$(DT_COMPAT_ZMK_SPLIT54TP_KSCAN_CHARLIEPLEX))
+    depends on KSCAN
+    select GPIO
+    select ZMK_DEBOUNCE

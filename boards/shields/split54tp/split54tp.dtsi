@@ -376,6 +376,47 @@ RC(2,1)                                             RC(2,8)
 };
 
 /*
+ * ---- 充電 IC (BQ25101) の 2 本 ---- ★ 2026-11-26 (keyboard-project/docs/rev7-修正計画.md 手順 292)
+ *   どちらも XIAO nRF52840 の中の線で、XIAO の端子 (基板) には出ていない。左右とも同じ。
+ *   XIAO の回路図 v1.2: https://files.seeedstudio.com/wiki/XIAO-BLE/Res/260828_XIAO_nRF52840.pdf
+ *
+ * (1) P0.13 = 充電電流 (案 2)
+ *   BQ25101 の ISET は 2.7kΩ (R18) で GND へ、もう 1 本の 2.7kΩ (R12) が P0.13 へつながる。
+ *   P0.13 を Low にすると 2 本が並列 (1.35kΩ) になり約 100mA、何もしない (高インピーダンス) と約 50mA。
+ *   (データシート SLUSBV8C の式 IOUT = KISET / RISET、KISET 129 / 135 / 145 → 100mA は 95.6〜107.4mA)
+ *   電池 YDL 503450 (1000mAh) の標準の充電電流は 200mA (0.2C) なので範囲内
+ *   (keyboard-project/datasheet/503450-1000_YDL_datasheet.pdf p.3)。
+ *   50mA のままだと、BQ25101 の 10 時間の打ち切り (34000〜45000 秒) までに入るのは多くて 472〜625mAh で、
+ *   残りが半分前後より少ないと 1 回の充電で満充電にならない。
+ *   GPIO hog (起動時に Zephyr が設定する。CONFIG_GPIO_HOGS はこの節があると自動で有効) で Low に固定する。
+ *   リセットしてブートローダにいる間などは 50mA に戻る (ファームが動いていないため)。
+ *   https://wiki.seeedstudio.com/XIAO_BLE/ (Battery Charging current)
+ *   戻すときはこの &gpio0 の節を消す。
+ */
+&gpio0 {
+    charge_current_hog: charge-current-100ma {
+        gpio-hog;
+        gpios = <13 GPIO_ACTIVE_HIGH>;
+        output-low;
+    };
+};
+
+/*
+ * (2) P0.17 = BQ25101 の CHG (案 1)
+ *   CHG は open drain で、最初の充電の間だけ Low (充電中)。電流が設定の 10% まで減って終わると切れる
+ *   (その後の継ぎ足しの充電では Low にならない)。10 時間の打ち切りでも切れる。
+ *   XIAO の中では 3V3 → 2.2kΩ (R5) → 赤 LED → P0.17。CHG が切れているときは LED 越しにしか引き上げられないので、
+ *   内蔵のプルアップを使う (CHG が切れていれば 3V3 どうしで電流は流れない。USB が無いときも切れている)。
+ *   自作の画面 (src/display/status_screen.c) が、USB の給電中だけ読んで「⚡FULL」「⚡STOP」を出す。
+ *   戻すときはこの zephyr,user の節を消す (画面は今までの「⚡%」に戻る)。
+ */
+/ {
+    zephyr,user {
+        chg-gpios = <&gpio0 17 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+    };
+};
+
+/*
  * ---- OLED はここには書かない ----
  * デバイスツリーは Kconfig より先に処理されるため、この共通 dtsi で
  * #ifdef CONFIG_ZMK_DISPLAY による出し分けはできない。

@@ -44,6 +44,19 @@
  *     → 左右とも、FULL_REDRAW_MS ごとに全部の項目を出し直し、画面全体を書き直す (届かなかった分は 1 分以内に直る)。
  *       画面が消えている間 (BLANK_ON_IDLE) は LVGL が書かないので、I2C は使わない (点いたときにまとめて書く)。
  *
+ *   ★ 2026-11-26 充電の状態 (keyboard-project/docs/rev7-修正計画.md 手順 292、案 1)。左右とも自分の XIAO の分。
+ *     電池の % は電圧だけから出す (ZMK: 4.193V 以上で 100%) ので、満充電でも 90% 台に出る。そこで USB の給電中は
+ *     充電 IC (BQ25101) の CHG (P0.17、split54tp.dtsi の zephyr,user の chg-gpios) を CHG_POLL_MS ごとに読み、
+ *       充電中 (CHG が Low)              → 今までどおり「⚡93%」
+ *       終わった (CHG が続けて切れている) → % が CHG_FULL_MIN_PERCENT 以上なら「⚡FULL」、低ければ「⚡STOP」
+ *         (STOP = 10 時間の打ち切りなどで止まった見込み。USB を挿し直すと充電し直す)
+ *     USB が来てすぐ (CHG_SETTLE_MS) と、終わったかを確かめている間 (CHG_DONE_READS 回) は「⚡%」のまま。
+ *     USB が無いときは読まない (電池を使わない)。パソコンへ送る電池の % (BAS) は今までどおり。
+ *     ⚠ スイッチ OFF で USB を挿すと (電池がつながっていない) BQ25101 が電池を探して出力を切り替えるので、
+ *       FULL / STOP は当てにならない (前の「⚡%」も同じ)。
+ *     文字の幅 (Montserrat 12、詰めを除く): 「⚡100%」38.1・「⚡FULL」38.9・「⚡STOP」40.8 ドット。
+ *     右寄せで左端は 87 以上 → 真ん中の CAPS (46〜82) とは重ならない。
+ *
  *   作り方は ZMK 標準の画面 (app/src/display/status_screen.c と widgets/) と同じ:
  *   ZMK のイベントで状態を集め、表示の作業は表示専用のスレッド (zmk_display_work_q) で行う。
  *   https://github.com/zmkfirmware/zmk/tree/main/app/src/display
@@ -164,6 +177,23 @@ static const char *const MAC_LAYER_NAMES[] = {"Mac", "iOS"};   /* ★ 2026-11-15
 /* Caps Lock のランプのビット (HID の LED のページ: ビット 0 = Num Lock、ビット 1 = Caps Lock) */
 #define CAPS_LOCK_BIT BIT(HID_USAGE_LED_CAPS_LOCK - 1)
 
+/* ★ 2026-11-26 充電の状態 (上の「★ 2026-11-26」)。chg-gpios が無ければ今までどおり「⚡%」だけ */
+#define CHG_NODE DT_PATH(zephyr_user)
+#define CHG_SHOWN (IS_ENABLED(CONFIG_USB_DEVICE_STACK) && DT_NODE_HAS_PROP(CHG_NODE, chg_gpios))
+
+enum chg_status {
+    CHG_UNKNOWN = 0, /* USB が来ていない / 来てすぐ / 確かめている途中 / 読めない → 「⚡%」 */
+    CHG_CHARGING,    /* CHG が Low = 充電中 → 「⚡%」 */
+    CHG_DONE,        /* CHG が続けて切れている = 充電が終わった (または打ち切られた) */
+};
+
+/*
+ * 充電が終わったときに「FULL」と出す % の下限。これより低ければ「STOP」。
+ * 満充電で 91〜93% と出ていた (2026-11-05、rev7-修正計画.md 手順 122) ので、80% (ZMK の式で約 4.05V) とした。
+ * 測る側の誤差は ADC ±3% と分圧抵抗 1% (最悪で約 ±0.18V) なので、XIAO を替えたら満充電の % を見て合わせ直す。
+ */
+#define CHG_FULL_MIN_PERCENT 80
+
 /* ---------------------------------------------------------------- 状態 */
 
 struct status_state {
@@ -184,6 +214,7 @@ struct status_state {
     /* 自分の */
     uint8_t battery;
     bool usb_powered;
+    uint8_t charge; /* enum chg_status (★ 2026-11-26)。USB が無ければ CHG_UNKNOWN */
     /* 左だけ */
     bool link_connected; /* 右とつながっている */
     bool remote_valid;   /* 右から内容が届いている */
@@ -205,6 +236,7 @@ static bool shared_equal(const struct status_state *a, const struct status_state
 static bool state_equal(const struct status_state *a, const struct status_state *b) {
     return shared_equal(a, b) && strcmp(a->layer_name, b->layer_name) == 0 &&
            a->battery == b->battery && a->usb_powered == b->usb_powered &&
+           a->charge == b->charge &&
            a->link_connected == b->link_connected && a->remote_valid == b->remote_valid &&
            a->fix_active == b->fix_active && strcmp(a->fix_text, b->fix_text) == 0 &&
            strcmp(a->fix_text2, b->fix_text2) == 0;
@@ -223,6 +255,89 @@ static atomic_t left_links;
 #endif
 
 static void status_refresh(const zmk_event_t *eh);
+
+/* ---------------------------------------------------------------- 充電の状態 (★ 2026-11-26) */
+
+#if CHG_SHOWN
+#include <zephyr/drivers/gpio.h>
+
+#define CHG_SETTLE_MS 3000 /* USB が来て (抜けて) から最初に読むまで。BQ25101 が充電を始めるのを待つ */
+#define CHG_POLL_MS 5000   /* USB の給電中に読む間隔 (USB が無いときは読まない = 電池を使わない) */
+#define CHG_DONE_READS 2   /* 続けてこの回数「切れている」を読んだら「終わった」とする */
+
+static const struct gpio_dt_spec chg_gpio = GPIO_DT_SPEC_GET(CHG_NODE, chg_gpios);
+static atomic_t chg_status;  /* enum chg_status。gather_state が読む */
+static atomic_t chg_restart; /* 1 = USB が変わった → 数え直す */
+/* 下の 2 つは chg_poll_work (表示専用のスレッド) だけが触る */
+static bool chg_ready;
+static uint8_t chg_off_reads;
+
+static void chg_poll_cb(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(chg_poll_work, chg_poll_cb);
+
+static void chg_poll_cb(struct k_work *work) {
+    if (atomic_cas(&chg_restart, 1, 0)) {
+        chg_off_reads = 0;
+    }
+
+    atomic_val_t next = CHG_UNKNOWN;
+    if (chg_ready && zmk_usb_is_powered()) {
+        int v = gpio_pin_get_dt(&chg_gpio); /* 1 = 充電中 (Low)、0 = 切れている、負 = 読めない */
+        if (v > 0) {
+            chg_off_reads = 0;
+            next = CHG_CHARGING;
+        } else if (v == 0) {
+            if (chg_off_reads < CHG_DONE_READS) {
+                chg_off_reads++;
+            }
+            /* 確かめ終わるまでは前の状態のまま (充電中 → すぐには FULL にしない) */
+            next = (chg_off_reads >= CHG_DONE_READS) ? CHG_DONE : atomic_get(&chg_status);
+        } else {
+            chg_off_reads = 0;
+        }
+        k_work_reschedule_for_queue(zmk_display_work_q(), &chg_poll_work, K_MSEC(CHG_POLL_MS));
+    } else {
+        chg_off_reads = 0; /* USB が無い → 読むのをやめる (次は USB が来たときのイベントから) */
+    }
+
+    if (atomic_set(&chg_status, next) != next) {
+        status_refresh(NULL);
+    }
+}
+
+/*
+ * USB の状態が変わった (イベントの処理の中で呼ばれる)。
+ * 給電が来た / 抜けたときだけ数え直す (パソコンのスリープなどで USB の状態だけが変わったときは、そのまま)
+ */
+static atomic_t chg_last_powered;
+
+static void chg_usb_changed(void) {
+    atomic_val_t powered = zmk_usb_is_powered() ? 1 : 0;
+    if (atomic_set(&chg_last_powered, powered) == powered) {
+        return;
+    }
+    atomic_set(&chg_status, CHG_UNKNOWN);
+    atomic_set(&chg_restart, 1);
+    if (zmk_display_is_initialized()) {
+        k_work_reschedule_for_queue(zmk_display_work_q(), &chg_poll_work, K_MSEC(CHG_SETTLE_MS));
+    }
+}
+
+/* 表示の初期化のとき (表示専用のスレッド) に 1 回。プルアップ付きの入力にする (split54tp.dtsi の chg-gpios の flags) */
+static void chg_init(void) {
+    if (!gpio_is_ready_dt(&chg_gpio)) {
+        LOG_WRN("CHG gpio is not ready");
+        return;
+    }
+    int err = gpio_pin_configure_dt(&chg_gpio, GPIO_INPUT);
+    if (err != 0) {
+        LOG_WRN("CHG gpio configure failed: %d", err);
+        return;
+    }
+    chg_ready = true;
+    k_work_reschedule_for_queue(zmk_display_work_q(), &chg_poll_work, K_MSEC(CHG_SETTLE_MS));
+}
+#endif /* CHG_SHOWN */
 
 /* TP 復旧のキーの結果 (押した側の画面にだけ、TP_FIX_SHOW_MS の間出す) */
 K_MUTEX_DEFINE(fix_mutex);
@@ -444,6 +559,9 @@ static struct status_state gather_state(const zmk_event_t *eh) {
 #if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
     s.usb_powered = zmk_usb_is_powered();
 #endif
+#if CHG_SHOWN
+    s.charge = s.usb_powered ? (uint8_t)atomic_get(&chg_status) : CHG_UNKNOWN;
+#endif
 
     k_mutex_lock(&fix_mutex, K_FOREVER);
     s.fix_active = fix_active;
@@ -553,6 +671,18 @@ static void render_mods(const struct status_state *s) {
     }
 }
 
+/* 電池 (1 行目の右)。★ 2026-11-26 充電が終わったら「⚡FULL」、終わったのに % が低ければ「⚡STOP」 */
+static void render_battery(const struct status_state *s) {
+    if (s->usb_powered && s->charge == CHG_DONE) {
+        lv_label_set_text(battery_label, s->battery >= CHG_FULL_MIN_PERCENT
+                                             ? LV_SYMBOL_CHARGE "FULL"
+                                             : LV_SYMBOL_CHARGE "STOP");
+        return;
+    }
+    lv_label_set_text_fmt(battery_label, "%s%u%%", s->usb_powered ? LV_SYMBOL_CHARGE : "",
+                          (unsigned int)s->battery);
+}
+
 /* 状態を画面に出す。変わった所だけ書き直す (表示専用のスレッドで呼ばれる) */
 static void render(const struct status_state *s) {
     if (!screen_ready) {
@@ -568,9 +698,9 @@ static void render(const struct status_state *s) {
         render_connection(s);
     }
 
-    if (all || s->battery != shown.battery || s->usb_powered != shown.usb_powered) {
-        lv_label_set_text_fmt(battery_label, "%s%u%%", s->usb_powered ? LV_SYMBOL_CHARGE : "",
-                              (unsigned int)s->battery);
+    if (all || s->battery != shown.battery || s->usb_powered != shown.usb_powered ||
+        s->charge != shown.charge) {
+        render_battery(s);
     }
 
     if (all || s->caps != shown.caps) {
@@ -938,6 +1068,13 @@ static int split54tp_status_listener(const zmk_event_t *eh) {
     }
 #endif
 
+#if CHG_SHOWN
+    /* ★ 2026-11-26 USB の給電が来た / 抜けた → 少し待ってから充電 IC の CHG を読み直す */
+    if (as_zmk_usb_conn_state_changed(eh) != NULL) {
+        chg_usb_changed();
+    }
+#endif
+
 #if STATUS_PERIPHERAL
     /* 右と切れたら、届いていた内容は古いので使わない (つながり直すと右が送り直す) */
     const struct zmk_split_peripheral_status_changed *pev = as_zmk_split_peripheral_status_changed(eh);
@@ -1068,6 +1205,11 @@ lv_obj_t *zmk_display_status_screen(void) {
 
     /* ★ 2026-11-21 画面全体の書き直しを始める (左右とも) */
     k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(FULL_REDRAW_MS));
+
+#if CHG_SHOWN
+    /* ★ 2026-11-26 充電の状態を読み始める (USB の給電中だけ CHG_POLL_MS ごと) */
+    chg_init();
+#endif
 
 #if STATUS_SENDS_TO_PERIPHERAL
     /* 起動のときは、左がもうつながっているかもしれないので送っておく */

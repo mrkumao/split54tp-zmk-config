@@ -394,6 +394,10 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
      *   R = ドライバが「読み取りのあと MOTION が Low のまま」で読み直した / A = 自動の読み直し (2 秒) が Low のときに読んだ。
      *   S (ホイール) は出さない (前から 16 文字に入らず、ほとんど省かれていた)。16 文字に入らなければ I、K の順に省く
      *   ("V999 R999 A999" は 14 文字なので、R / A はいつも出る)。
+     * ★ 2026-11-27 (手順 293) 先頭に、使っている間の見回り (src/pointing/lpps.c、変えた所 10) の数 L / H / E を置いた:
+     *   L = 待っているのに MOTION が Low のまま → ドライバに読ませた / H = High のまま読み取りがない → 読み直した /
+     *   E = H のうち I2C の読み取りが失敗した。続けて A・R・V・K・I。16 文字に入らなければ I、K、V、R、A の順に省く
+     *   ("L999 H999 E999" は 14 文字なので、L / H / E はいつも出る)。
      */
     char text2[40];
     unsigned int v = MIN(f->max_value, 999U);
@@ -401,9 +405,19 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
     unsigned int low = MIN(f->keepalive_low, 999U); /* 1 行目の a (MOTION の後) と別の名前にする */
     unsigned int k = MIN(f->key_events, 999U);
     unsigned int in = MIN(f->input_events, 999U);
-    if (snprintf(text2, sizeof(text2), "V%u R%u A%u K%u I%u", v, stuck, low, k, in) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "V%u R%u A%u K%u", v, stuck, low, k) > TP_LINE_CHARS) {
-        snprintf(text2, sizeof(text2), "V%u R%u A%u", v, stuck, low);
+    unsigned int wl = MIN(f->watch_low, 999U);
+    unsigned int wh = MIN(f->watch_high, 999U);
+    unsigned int we = MIN(f->watch_err, 999U);
+    if (snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u V%u K%u I%u", wl, wh, we, low, stuck,
+                 v, k, in) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u V%u K%u", wl, wh, we, low, stuck, v,
+                 k) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u V%u", wl, wh, we, low, stuck, v) >
+            TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u", wl, wh, we, low, stuck) >
+            TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u", wl, wh, we, low) > TP_LINE_CHARS) {
+        snprintf(text2, sizeof(text2), "L%u H%u E%u", wl, wh, we);
     }
 
     k_mutex_lock(&fix_mutex, K_FOREVER);

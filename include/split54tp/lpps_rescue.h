@@ -36,3 +36,11 @@ void split54tp_lpps_take_counts(uint32_t *zero, uint32_t *move, uint32_t *max_va
  *   keepalive_low = 自動の読み直し (2 秒) が、MOTION が Low のときに読んだ回数 (= ドライバが合図を拾えていなかった見込み)
  */
 void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *keepalive_low);
+
+/*
+ * ★ 2026-11-27 前に呼んでから今までの、使っている間の見回り (src/pointing/lpps.c) の数。呼ぶと 0 に戻す (手順 293)
+ *   low = L: 待っているのに MOTION が Low のまま → ドライバに読ませた (合図の取りこぼし)
+ *   high = H: 待っていて High のまま読み取りがない → 読み直した (LPPS が合図を出していない)
+ *   err = E: H の読み直しのうち、I2C の読み取りが失敗した
+ */
+void split54tp_lpps_take_watch_counts(uint32_t *low, uint32_t *high, uint32_t *err);

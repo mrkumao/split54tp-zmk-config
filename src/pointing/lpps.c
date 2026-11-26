@@ -63,6 +63,25 @@
  *      (lpps_irq_reenable_work_handler)。上流は High に戻るまで割り込みを入れずに待つだけなので、
  *      High の間を見逃すと、LPPS は読まれるのを、ドライバは High を待ち続けて止まる見込み (未確認)。
  *      ユーザー: 「突然 TP カーソルが止まる (特に右)。TP 復旧でだいたい戻る」。そのときの表示は「L>H ok」。
+ *
+ * ★ 2026-11-27 変えた所 (手順 293)
+ *  10. 使っている間の見回り (lpps_watch_work_handler)。押している (引く量を超えた) 読み取りから
+ *      CONFIG_SPLIT54TP_LPPS_WATCH_WINDOW_MS (既定 5 秒) の間、CONFIG_SPLIT54TP_LPPS_WATCH_MS (既定 20ms) ごとに見る。
+ *      ユーザー: 「よく止まる。止まると数秒カーソルが動かず、そのあと一応また動く」。9 のあとも続いた (手順 280)。
+ *      止まったときに戻す道が、ここまでは 9 (読んだ直後の 10ms) と、lpps_rescue.c の 2 秒の読み直ししかなく、
+ *      9 で拾えない止まり方は最短でも 2 秒止まっていた。
+ *      L: 割り込みを入れて待っているのに MOTION が Low のまま、続けて 2 回見えた (その間にドライバの読み取りなし)
+ *         → 合図の取りこぼしとみて、ドライバに読ませる (値も使う)。約 20〜40ms で戻る見込み。
+ *         どこも待っていない (割り込みも 9 の見回りも読み取りの予約もない。起きないはず) ときも、待ち直させて L に数える。
+ *      H: 割り込みを入れて待っていて MOTION が High のまま、CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS (既定 250ms) 読み取りがない
+ *         → LPPS が合図を出さなくなったとみて、TP 復旧と同じ読み直しをする (値は捨てる。手順 168 では、これで戻った)。
+ *         LPPS の README では I2C で話せるのは MOTION が Low のときなので、High で読むと失敗する (-5) ことがある → E に数える。
+ *         戻らなければ、窓の間は 250ms ごとに読み直す。窓が過ぎたら、前と同じ 2 秒の読み直し (lpps_rescue.c) だけになる。
+ *         最後に読めた値が「離していた」(引く量以下) なら、待つのは 4 倍 (1 秒)。手を離したあとは LPPS の読み取りが
+ *         間遠くなる (手順 211・213) ので、止まっていないのに読み直さないように。
+ *      置いている間は見回らない (電池は前とほぼ同じ。使っている間は、もともと 1 秒に約 140 回読んでいる)。
+ *      数 (L / H / E) は TP 復旧の表示の 2 行目に出す (src/pointing/lpps_rescue.c → src/display/status_screen.c)。
+ *      https://github.com/sekigon-gonnoc/low-power-pointing-stick
  */
 
 #include <stdint.h>
@@ -87,6 +106,13 @@ LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
 
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 
+/* ★ 2026-11-27 (手順 293) 使っている間の見回り (変えた所 10)。CONFIG_SPLIT54TP_LPPS_WATCH_MS = 0 なら入れない (前と同じ) */
+#if CONFIG_SPLIT54TP_LPPS_WATCH_MS > 0
+#define LPPS_WATCH 1
+#else
+#define LPPS_WATCH 0
+#endif
+
 struct lpps_config {
     struct i2c_dt_spec i2c;
     struct gpio_dt_spec irq_gpio;
@@ -110,6 +136,19 @@ struct lpps_data {
     int64_t last_read_ms;
     /* ★ 2026-11-18 読み取りのあと、MOTION が High に戻るのを待ち始めた時刻 (lpps_interrupt_enable_when_inactive) */
     int64_t wait_start_ms;
+    /* ★ 2026-11-27 (手順 293) 割り込み (Low のレベル) を入れて合図を待っている = 1。割り込みの中でも下ろすので atomic */
+    atomic_t armed;
+#if LPPS_WATCH
+    /* ★ 2026-11-27 (手順 293) 使っている間の見回り。下はどれも system work queue だけが触る */
+    struct k_work_delayable watch_work;
+    bool watching;          /* 見回りが動いている */
+    int64_t active_ms;      /* 最後に押していた (引く量を超えた) 読み取りの時刻 */
+    int64_t last_io_ms;     /* 最後に I2C で読んだ時刻 (ドライバの読み取り・見回りの読み直し。成功・失敗とも) */
+    uint32_t io_count;      /* ドライバが I2C で読んだ回数 (L の判定で、2 回の見回りの間に読んだかを見る) */
+    bool low_armed_seen;    /* 前の見回りで「待っているのに Low」だった */
+    uint32_t low_armed_io;  /* そのときの io_count */
+    bool last_read_active;  /* 最後に読めた値が、押していた (引く量を超えた) = true / 離していた = false */
+#endif
 };
 
 static int lpps_i2c_read_reg(const struct device *dev, uint8_t reg, uint8_t *data, uint8_t len) {
@@ -135,17 +174,28 @@ static int lpps_interrupt_configure(const struct device *dev, gpio_flags_t flags
     return gpio_pin_interrupt_configure_dt(&cfg->irq_gpio, flags);
 }
 
+/*
+ * ★ 2026-11-27 (手順 293) armed (割り込みを入れて合図を待っている) を立て下ろしする。
+ *   入れるときは先に立てる (入れた直後に Low で割り込みが来ると、割り込みの中の lpps_interrupt_disable で下ろす)。
+ *   入れられなかったら下ろす。切るときは切ってから下ろす。
+ */
 static void lpps_interrupt_enable(const struct device *dev) {
+    struct lpps_data *data = dev->data;
+
+    atomic_set(&data->armed, 1);
     int ret = lpps_interrupt_configure(dev, GPIO_INT_LEVEL_LOW);
 
     if (ret < 0) {
+        atomic_set(&data->armed, 0);
         LOG_ERR("Failed to enable IRQ interrupt: %d", ret);
     }
 }
 
 static void lpps_interrupt_disable(const struct device *dev) {
+    struct lpps_data *data = dev->data;
     int ret = lpps_interrupt_configure(dev, GPIO_INT_DISABLE);
 
+    atomic_set(&data->armed, 0);
     if (ret < 0) {
         LOG_WRN("Failed to disable IRQ interrupt: %d", ret);
     }
@@ -211,6 +261,90 @@ static bool lpps_is_ready(const struct device *dev) {
     // RDY pin is active LOW, so device is ready when pin is LOW
     return !gpio_pin_get_dt(&cfg->irq_gpio);
 }
+
+#if LPPS_WATCH
+/*
+ * ★ 2026-11-27 (手順 293) 使っている間の見回り (先頭の説明の「変えた所 10」)。system work queue で動く
+ *   (ドライバの motion_work・irq_reenable_work と同じ queue なので、ドライバの読み取りと同時には動かない)。
+ *   割り込みは、この関数の途中にも入る (割り込みの中で armed を下ろし、motion_work を入れる)。
+ *   そのため L は「2 回続けて待っているのに Low、かつその間にドライバが読んでいない」で決める。
+ */
+static void lpps_watch_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct lpps_data *data = CONTAINER_OF(dwork, struct lpps_data, watch_work);
+    const struct device *dev = data->dev;
+    const struct lpps_config *cfg = dev->config;
+    const int64_t now = k_uptime_get();
+
+    if (now - data->active_ms > CONFIG_SPLIT54TP_LPPS_WATCH_WINDOW_MS) {
+        /* しばらく押していない → 見回りを止める (置いている間は見回らない) */
+        data->watching = false;
+        data->low_armed_seen = false;
+        return;
+    }
+
+    const bool armed = atomic_get(&data->armed) != 0;
+    const bool low = lpps_irq_is_active(dev);
+
+    if (armed && low) {
+        /* L: 待っているのに Low。前の見回りでも同じで、その間にドライバが読んでいなければ、合図を取りこぼしている */
+        if (data->low_armed_seen && data->low_armed_io == data->io_count) {
+            data->low_armed_seen = false;
+            k_work_cancel_delayable(&data->irq_reenable_work);
+            lpps_interrupt_disable(dev);
+            k_work_submit(&data->motion_work);
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+            split54tp_lpps_watch_low();
+#endif
+        } else {
+            data->low_armed_seen = true;
+            data->low_armed_io = data->io_count;
+        }
+    } else {
+        data->low_armed_seen = false;
+
+        /* 最後に読めた値が押していた (動かしている途中に止まった) なら REREAD_MS、離していたなら
+         * その 4 倍待つ (手を離したあとは LPPS の読み取りが間遠くなるので、要らない読み直しをしないように) */
+        const int64_t reread_ms = data->last_read_active ? CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS
+                                                         : 4 * CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS;
+
+        if (now - data->last_io_ms >= reread_ms) {
+            if (!armed && !k_work_delayable_is_pending(&data->irq_reenable_work) &&
+                !k_work_is_pending(&data->motion_work)) {
+                /* どこも待っていない (起きないはず)。待ち直させる (Low なら 9 の見回り、High なら割り込みを入れる) */
+                lpps_interrupt_enable_when_inactive(data);
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+                split54tp_lpps_watch_low();
+#endif
+            } else if (armed && !low) {
+                /* H: 待っていて High のまま、しばらく読み取りがない → LPPS が合図を出していない。TP 復旧と同じ読み直し (値は捨てる) */
+                uint8_t buf[3] = {0};
+                int r1 = i2c_read_dt(&cfg->i2c, buf, sizeof(buf));
+                int r2 = i2c_read_dt(&cfg->i2c, buf, 1);
+
+                data->last_io_ms = k_uptime_get();
+                LOG_DBG("watch: reread while high, read %d, close %d", r1, r2);
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+                split54tp_lpps_watch_high(r1 < 0 || r2 < 0);
+#endif
+            }
+        }
+    }
+
+    k_work_reschedule(&data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS));
+}
+
+/* 押している読み取りのたびに呼ぶ (lpps_filter、system work queue)。見回りが止まっていたら動かす */
+static void lpps_watch_note_active(struct lpps_data *data, int64_t now) {
+    data->active_ms = now;
+    data->last_read_active = true;
+    if (!data->watching) {
+        data->watching = true;
+        data->low_armed_seen = false;
+        k_work_reschedule(&data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS));
+    }
+}
+#endif /* LPPS_WATCH */
 
 /* ★ 2026-11-15 動き始めの判定: 引く量を超えた読み取りの間がこれより空いたら、数え直す */
 #define LPPS_START_GAP_MS 200
@@ -280,8 +414,16 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
         data->streak = 0;
         data->rem_x = 0;
         data->rem_y = 0;
+#if LPPS_WATCH
+        data->last_read_active = false; /* ★ 2026-11-27 (手順 293) 離している */
+#endif
         return false;
     }
+
+#if LPPS_WATCH
+    /* ★ 2026-11-27 (手順 293) 押している (引く量を超えた) → 見回りの窓をここから測る */
+    lpps_watch_note_active(data, now);
+#endif
 
     if (data->streak > 0 && now - data->last_above_ms > LPPS_START_GAP_MS) {
         data->streak = 0;
@@ -376,6 +518,11 @@ static void lpps_motion_work_handler(struct k_work *work) {
 
     uint8_t transfer_bytes[3] = {0}; /* ★ 2026-11-14 0 で初期化 */
     const struct lpps_config *cfg = dev->config;
+#if LPPS_WATCH
+    /* ★ 2026-11-27 (手順 293) 見回りに「読んだ」ことを知らせる (成功・失敗とも) */
+    data->io_count++;
+    data->last_io_ms = k_uptime_get();
+#endif
     ret = i2c_read_dt(&cfg->i2c, transfer_bytes, sizeof(transfer_bytes));
     LOG_DBG("I2C read: data=%02X %02X %02X", transfer_bytes[0], transfer_bytes[1],
             transfer_bytes[2]);
@@ -459,6 +606,10 @@ static int lpps_init(const struct device *dev) {
     k_work_init(&data->motion_work, lpps_motion_work_handler);
     k_work_init_delayable(&data->irq_reenable_work, lpps_irq_reenable_work_handler);
     atomic_set(&data->behavior_calibration_pending, 0);
+    atomic_set(&data->armed, 0);
+#if LPPS_WATCH
+    k_work_init_delayable(&data->watch_work, lpps_watch_work_handler); /* ★ 2026-11-27 (手順 293) */
+#endif
 
 #if DT_INST_NODE_HAS_PROP(0, power_gpios)
     if (gpio_is_ready_dt(&cfg->power_gpio)) {
@@ -499,8 +650,10 @@ static int lpps_init(const struct device *dev) {
     }
 
     if (gpio_is_ready_dt(&cfg->irq_gpio)) {
+        atomic_set(&data->armed, 1); /* ★ 2026-11-27 (手順 293) 先に立てる (lpps_interrupt_enable と同じ) */
         ret = lpps_interrupt_configure(dev, GPIO_INT_LEVEL_LOW);
         if (ret != 0) {
+            atomic_set(&data->armed, 0);
             LOG_ERR("Motion interrupt configuration failed: %d", ret);
             return ret;
         }
@@ -524,8 +677,14 @@ static int lpps_pm_action(const struct device *dev, enum pm_device_action action
     switch (action) {
     case PM_DEVICE_ACTION_SUSPEND:
         k_work_cancel_delayable(&data->irq_reenable_work);
+#if LPPS_WATCH
+        /* ★ 2026-11-27 (手順 293) 見回りも止める */
+        k_work_cancel_delayable(&data->watch_work);
+        data->watching = false;
+#endif
         if (gpio_is_ready_dt(&cfg->irq_gpio)) {
             ret = lpps_interrupt_configure(dev, GPIO_INT_DISABLE);
+            atomic_set(&data->armed, 0); /* ★ 2026-11-27 */
             if (ret < 0) {
                 LOG_ERR("Failed to disable IRQ interrupt: %d", ret);
                 return ret;
@@ -569,8 +728,10 @@ static int lpps_pm_action(const struct device *dev, enum pm_device_action action
                 return ret;
             }
 
+            atomic_set(&data->armed, 1); /* ★ 2026-11-27 (手順 293) */
             ret = lpps_interrupt_configure(dev, GPIO_INT_LEVEL_LOW);
             if (ret < 0) {
+                atomic_set(&data->armed, 0);
                 LOG_ERR("Failed to enable IRQ interrupt: %d", ret);
                 return ret;
             }

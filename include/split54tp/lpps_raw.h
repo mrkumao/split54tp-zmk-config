@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <stdbool.h> /* ★ 2026-11-27 split54tp_lpps_watch_high */
 #include <stdint.h>
 
 #include <zephyr/device.h>
@@ -30,3 +31,12 @@ void split54tp_lpps_calib_written(int ret);
  * src/pointing/lpps_rescue.c (CONFIG_SPLIT54TP_LPPS_RESCUE) が数え、TP 復旧の表示の R に出す。手順 232
  */
 void split54tp_lpps_stuck_read(void);
+
+/*
+ * ★ 2026-11-27 使っている間の見回り (src/pointing/lpps.c の lpps_watch_work_handler) が呼ぶ。手順 293
+ *   split54tp_lpps_watch_low():  L = 待っているのに MOTION が Low のまま (合図の取りこぼし) → ドライバに読ませた
+ *   split54tp_lpps_watch_high(): H = 待っていて High のまま読み取りがない → 読み直した。failed = その読み取りが失敗した (E)
+ *   src/pointing/lpps_rescue.c (CONFIG_SPLIT54TP_LPPS_RESCUE) が数え、TP 復旧の表示の 2 行目に出す。
+ */
+void split54tp_lpps_watch_low(void);
+void split54tp_lpps_watch_high(bool failed);

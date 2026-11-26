@@ -58,6 +58,34 @@ config SPLIT54TP_LPPS_STUCK_MS
     range 0 1000
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-11-27 使っている間の見回り (src/pointing/lpps.c の「変えた所 10」)。押している (引く量を超えた) 読み取りから
+#   SPLIT54TP_LPPS_WATCH_WINDOW_MS の間、この間隔 (ミリ秒) で MOTION とドライバの状態を見る。0 = 見回らない (前と同じ)。
+#   L: 割り込みを入れて待っているのに MOTION が Low のまま、2 回続けて見えた → 合図の取りこぼしとみて、ドライバに読ませる (約 20〜40ms で戻る)
+#   H: 待っていて High のまま SPLIT54TP_LPPS_WATCH_REREAD_MS 読み取りがない → LPPS が合図を出していないとみて読み直す
+#   それまでは、止まると lpps_rescue.c の 2 秒の読み直しまで戻らなかった (ユーザー: 「数秒止まる」)。
+#   置いている間は見回らないので、電池は前とほぼ同じ。keyboard-project/docs/rev7-修正計画.md 手順 293
+config SPLIT54TP_LPPS_WATCH_MS
+    int "LPPS: while in use, check MOTION and the driver state at this interval (ms, 0 = off)"
+    default 20
+    range 0 1000
+    depends on SPLIT54TP_LPPS
+
+# 見回りを続ける時間 (最後に押していた読み取りから、ミリ秒)。過ぎたら止め、次に押したときにまた始める
+config SPLIT54TP_LPPS_WATCH_WINDOW_MS
+    int "LPPS: keep watching this long after the last read above the dead zone (ms)"
+    default 5000
+    range 100 60000
+    depends on SPLIT54TP_LPPS
+
+# 見回りの H: High のまま、この時間 (ミリ秒) 読み取りがなければ読み直す (戻らなければ、この間隔でくり返す)。
+#   止まっていないときの読み取りは、動かしている間 1 秒に約 140 回 (約 7ms ごと)、手を離した直後も約 18 回 (約 55ms ごと、手順 209・211)
+#   最後に読めた値が「離していた」(引く量以下) なら、この 4 倍待つ (手を離したあとは読み取りが間遠くなるため)
+config SPLIT54TP_LPPS_WATCH_REREAD_MS
+    int "LPPS: while watching, read again when MOTION stays high with no read for this long (ms)"
+    default 250
+    range 50 10000
+    depends on SPLIT54TP_LPPS
+
 # 押した側の LPPS を校正する (左右どちらのビルドにも要る)
 # ★ 2026-11-14 depends on を LPPS → SPLIT54TP_LPPS に
 config SPLIT54TP_TP_CALIB_LOCAL

@@ -31,6 +31,10 @@
  *     読み直しても知らせが出ない見込みなので、共通 conf で置いている間の読み直し (WINDOW_MS = 0) を戻した (手順 205)。
  *   ★ 2026-11-18 (手順 232) 止まりかけの数を 2 つ数え、TP 復旧の表示の R / A に出す: R = ドライバが「読み取りのあと
  *     MOTION が Low のまま」で読み直した回数 (src/pointing/lpps.c)、A = 自動の読み直しが MOTION が Low のときに読んだ回数。
+ *   ★ 2026-11-27 (手順 293) 使っている間の見回り (src/pointing/lpps.c、変えた所 10) の数を 3 つ足した:
+ *     L = 待っているのに MOTION が Low のまま → ドライバに読ませた / H = High のまま読み取りがない → 読み直した /
+ *     E = H のうち I2C の読み取りが失敗した。TP 復旧の表示の 2 行目に出す。
+ *     ここの 2 秒の読み直しは、置いている間と、見回りの窓 (押してから 5 秒) が過ぎたあとの受け皿として残す。
  *   https://github.com/sekigon-gonnoc/zmk-driver-lpps
  *   https://docs.zephyrproject.org/latest/services/input/index.html
  *   https://github.com/zmkfirmware/zmk/blob/main/app/src/activity.c
@@ -118,12 +122,32 @@ static void note_max(int32_t value) {
 static atomic_t stuck_reads;   /* ドライバが「読み取りのあと MOTION が Low のまま」で読み直した回数 */
 static atomic_t keepalive_low; /* 自動の読み直しが、MOTION が Low のときに読んだ回数 */
 
+/* ★ 2026-11-27 (手順 293) 使っている間の見回り (src/pointing/lpps.c) の数 */
+static atomic_t watch_low;  /* L: 待っているのに MOTION が Low のまま → ドライバに読ませた */
+static atomic_t watch_high; /* H: 待っていて High のまま読み取りがない → 読み直した */
+static atomic_t watch_err;  /* E: H の読み直しのうち、I2C の読み取り (3 バイトか閉じる 1 バイト) が失敗した */
+
 /* ドライバ (src/pointing/lpps.c) が呼ぶ */
 void split54tp_lpps_stuck_read(void) { atomic_inc(&stuck_reads); }
+
+void split54tp_lpps_watch_low(void) { atomic_inc(&watch_low); }
+
+void split54tp_lpps_watch_high(bool failed) {
+    atomic_inc(&watch_high);
+    if (failed) {
+        atomic_inc(&watch_err);
+    }
+}
 
 void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *low) {
     *stuck = (uint32_t)atomic_clear(&stuck_reads);
     *low = (uint32_t)atomic_clear(&keepalive_low);
+}
+
+void split54tp_lpps_take_watch_counts(uint32_t *low, uint32_t *high, uint32_t *err) {
+    *low = (uint32_t)atomic_clear(&watch_low);
+    *high = (uint32_t)atomic_clear(&watch_high);
+    *err = (uint32_t)atomic_clear(&watch_err);
 }
 
 /* ---------------------------------------------------------------- 自動の読み直し */

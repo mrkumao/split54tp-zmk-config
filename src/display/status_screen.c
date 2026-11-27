@@ -156,6 +156,13 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #if IS_ENABLED(CONFIG_SPLIT54TP_TP_FIX)
 #include <split54tp/tp_fix.h>
 #endif
+/* ★ 2026-11-27 (手順 296) TP の診断に、OLED へ書いた時刻を知らせる (src/pointing/lpps_rescue.c) */
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+#include <split54tp/lpps_rescue.h>
+#define NOTE_DISPLAY_WRITE() split54tp_display_note_write()
+#else
+#define NOTE_DISPLAY_WRITE() do { } while (0)
+#endif
 /* ★ 2026-11-11 (5 回目) TP 校正のキーの結果 (src/behaviors/behavior_tp_calib_local.c)。TP 復旧と同じ場所 (fix_text) に出す */
 #define TP_CALIB_SHOWN (IS_ENABLED(CONFIG_SPLIT54TP_TP_CALIB_LOCAL) && IS_ENABLED(CONFIG_SPLIT54TP_TP_FIX))
 #if TP_CALIB_SHOWN
@@ -369,8 +376,7 @@ static char motion_char(int8_t level) { return (level < 0) ? '?' : (level ? 'H' 
 static void fix_store(const struct split54tp_tp_fix_done *f) {
     char text[40];
     char result[16];
-    unsigned int z = MIN(f->zero_events, 999U);
-    unsigned int m = MIN(f->move_events, 999U);
+    const struct split54tp_lpps_watch_counts *w = &f->watch;
 
     if (f->read_ret == 0 && f->close_ret == 0) {
         snprintf(result, sizeof(result), "ok");
@@ -378,46 +384,55 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
         snprintf(result, sizeof(result), "%d %d", f->read_ret, f->close_ret);
     }
 
+    /*
+     * ★ 2026-11-27 (2 回目、手順 296) 診断の版。Z / M (上限の 999 になって役に立たなくなった) をやめ、
+     *   N = 動かしている途中に止まった回数 / そのうち H の読み直しの直後に戻った回数、
+     *   T = H の読み直し 1 回にかかった時間の最長 (ms、999 で止める。LPPS が SCL を押さえて I2C の待ちの上限まで行くと約 1000) を出す。
+     *   例: "H>H ok N3/1 T999"。16 文字に入らなければ T、N の順に省く。
+     */
     char b = motion_char(f->motion_before);
     char a = motion_char(f->motion_after);
-    if (snprintf(text, sizeof(text), "%c>%c %s Z%u M%u", b, a, result, z, m) > TP_LINE_CHARS &&
-        snprintf(text, sizeof(text), "%c>%c %s Z%u", b, a, result, z) > TP_LINE_CHARS) {
+    unsigned int n = MIN(w->stalls, 99U);
+    unsigned int nr = MIN(w->revived, 99U);
+    unsigned int t = MIN(w->read_max_ms, 999U);
+    if (snprintf(text, sizeof(text), "%c>%c %s N%u/%u T%u", b, a, result, n, nr, t) > TP_LINE_CHARS &&
+        snprintf(text, sizeof(text), "%c>%c %s N%u/%u", b, a, result, n, nr) > TP_LINE_CHARS) {
         snprintf(text, sizeof(text), "%c>%c %s", b, a, result);
     }
 
     /*
-     * 2 行目: K = キーを押した数 (今押した F / J も入る)、S = ホイール、I = 入力の知らせ。999 で止める
-     * ★ 2026-11-11 (3 回目) 先頭に V = 自分の側のスティックの動きの値の最大 (絶対値、生の値) を足した。
-     *   触らずに置いた間に押せば、ドリフトの大きさが分かる (ドリフトを捨てる境目 open-threshold を決める材料)。
-     *   16 文字に入らなければ S、I の順に省く。
-     * ★ 2026-11-18 (手順 232) V の次に R / A を足した (止まりかけを読み直した回数。src/pointing/lpps_rescue.c):
-     *   R = ドライバが「読み取りのあと MOTION が Low のまま」で読み直した / A = 自動の読み直し (2 秒) が Low のときに読んだ。
-     *   S (ホイール) は出さない (前から 16 文字に入らず、ほとんど省かれていた)。16 文字に入らなければ I、K の順に省く
-     *   ("V999 R999 A999" は 14 文字なので、R / A はいつも出る)。
-     * ★ 2026-11-27 (手順 293) 先頭に、使っている間の見回り (src/pointing/lpps.c、変えた所 10) の数 L / H / E を置いた:
-     *   L = 待っているのに MOTION が Low のまま → ドライバに読ませた / H = High のまま読み取りがない → 読み直した /
-     *   E = H のうち I2C の読み取りが失敗した。続けて A・R・V・K・I。16 文字に入らなければ I、K、V、R、A の順に省く
-     *   ("L999 H999 E999" は 14 文字なので、L / H / E はいつも出る)。
+     * ★ 2026-11-27 (2 回目、手順 296) もう 1 行は診断の値 (src/pointing/lpps_rescue.c、前に TP 復旧を押してからの分):
+     *   S = 止まっていた長さの最長 (秒、切り捨て)。今も止まっていれば後ろに * /
+     *   X = H の読み直しで読めた値の大きさの最大 (0 = 止まっている間、LPPS は 0 を返した) /
+     *   D = 止まりの始まりと OLED への書き込みの近さの最小 (ms、999 で止める。- = 止まりがない) /
+     *   E = H の読み直しのうち I2C が失敗した数。続けて H (読み直しの数)・L (取りこぼし)・A (2 秒の読み直しが Low で読んだ)。
+     *   16 文字に入らなければ A・L・H・E・D の順に省く。例: "S21* X0 D999 E19"。
+     *   前の V・R・K・I は出さない (手順 293 までの数。ドリフトの確かめは済んだ)。
      */
     char text2[40];
-    unsigned int v = MIN(f->max_value, 999U);
-    unsigned int stuck = MIN(f->stuck_reads, 999U);
+    char dstr[8];
+    unsigned int ssec = MIN(w->stall_max_ms / 1000U, 999U);
+    const char *snow = w->stall_now ? "*" : "";
+    unsigned int xv = MIN(w->value_max, 999U);
+    unsigned int we = MIN(w->err, 999U);
+    unsigned int wh = MIN(w->high, 999U);
+    unsigned int wl = MIN(w->low, 999U);
     unsigned int low = MIN(f->keepalive_low, 999U); /* 1 行目の a (MOTION の後) と別の名前にする */
-    unsigned int k = MIN(f->key_events, 999U);
-    unsigned int in = MIN(f->input_events, 999U);
-    unsigned int wl = MIN(f->watch_low, 999U);
-    unsigned int wh = MIN(f->watch_high, 999U);
-    unsigned int we = MIN(f->watch_err, 999U);
-    if (snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u V%u K%u I%u", wl, wh, we, low, stuck,
-                 v, k, in) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u V%u K%u", wl, wh, we, low, stuck, v,
-                 k) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u V%u", wl, wh, we, low, stuck, v) >
+    if (w->display_min_ms < 0) {
+        snprintf(dstr, sizeof(dstr), "-");
+    } else {
+        snprintf(dstr, sizeof(dstr), "%u", (unsigned int)MIN(w->display_min_ms, 999));
+    }
+    if (snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u H%u L%u A%u", ssec, snow, xv, dstr, we, wh,
+                 wl, low) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u H%u L%u", ssec, snow, xv, dstr, we, wh,
+                 wl) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u H%u", ssec, snow, xv, dstr, we, wh) >
             TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u R%u", wl, wh, we, low, stuck) >
+        snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u", ssec, snow, xv, dstr, we) >
             TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "L%u H%u E%u A%u", wl, wh, we, low) > TP_LINE_CHARS) {
-        snprintf(text2, sizeof(text2), "L%u H%u E%u", wl, wh, we);
+        snprintf(text2, sizeof(text2), "S%u%s X%u D%s", ssec, snow, xv, dstr) > TP_LINE_CHARS) {
+        snprintf(text2, sizeof(text2), "S%u%s X%u", ssec, snow, xv);
     }
 
     k_mutex_lock(&fix_mutex, K_FOREVER);
@@ -1018,6 +1033,7 @@ static void render_work_cb(struct k_work *work) {
     k_mutex_unlock(&pending_mutex);
 
     render(&s);
+    NOTE_DISPLAY_WRITE(); /* ★ 2026-11-27 (手順 296) 変わった所を、このあと LVGL が I2C で書く */
 }
 
 K_WORK_DEFINE(render_work, render_work_cb);
@@ -1042,6 +1058,7 @@ static void full_redraw_cb(struct k_work *work) {
         rendered_once = false; /* render がすべての項目を出し直す */
         render(&s);
         lv_obj_invalidate(status_screen_obj); /* 枠なども含めて、画面全体を書く */
+        NOTE_DISPLAY_WRITE(); /* ★ 2026-11-27 (手順 296) このあと LVGL が 1024 バイトを I2C で書く */
     }
     k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(FULL_REDRAW_MS));
 }

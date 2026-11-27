@@ -10,6 +10,7 @@
 #pragma once
 
 #include <zmk/event_manager.h>
+#include <split54tp/lpps_rescue.h> /* ★ 2026-11-27 (手順 296) struct split54tp_lpps_watch_counts */
 
 struct split54tp_tp_fix_done {
     int8_t motion_before; /* MOTION の線: 0 = Low (LPPS が「読んで」と言っている) / 1 = High / -1 = 読めない */
@@ -28,10 +29,9 @@ struct split54tp_tp_fix_done {
     /* ★ 2026-11-18 前に押してから今までの、止まりかけを読み直した回数 (src/pointing/lpps_rescue.c、手順 232) */
     uint32_t stuck_reads;   /* R: ドライバが「読み取りのあと MOTION が Low のまま」で読み直した */
     uint32_t keepalive_low; /* A: 自動の読み直しが、MOTION が Low のときに読んだ */
-    /* ★ 2026-11-27 前に押してから今までの、使っている間の見回り (src/pointing/lpps.c) の数 (手順 293) */
-    uint32_t watch_low;  /* L: 待っているのに MOTION が Low のまま → ドライバに読ませた */
-    uint32_t watch_high; /* H: 待っていて High のまま読み取りがない → 読み直した */
-    uint32_t watch_err;  /* E: H のうち I2C の読み取りが失敗した */
+    /* ★ 2026-11-27 前に押してから今までの、使っている間の見回り (src/pointing/lpps.c) の数 (手順 293)。
+     * ★ 2026-11-27 (2 回目、手順 296) 診断の数も入れた構造体にした (include/split54tp/lpps_rescue.h) */
+    struct split54tp_lpps_watch_counts watch;
 };
 
 /* 前に呼んでから今までの、キー / ホイール / 入力の知らせの数。呼ぶと 0 に戻す (src/display/activity_count.c) */

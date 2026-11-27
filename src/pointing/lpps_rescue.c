@@ -54,6 +54,7 @@
 
 #include <zmk/event_manager.h>
 #include <zmk/events/position_state_changed.h>
+#include <zmk/events/activity_state_changed.h> /* ★ 2026-11-27 (手順 296) 画面の消灯・点灯 */
 
 #include <split54tp/lpps_rescue.h>
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 */
@@ -130,13 +131,75 @@ static atomic_t watch_err;  /* E: H の読み直しのうち、I2C の読み取�
 /* ドライバ (src/pointing/lpps.c) が呼ぶ */
 void split54tp_lpps_stuck_read(void) { atomic_inc(&stuck_reads); }
 
+/* ★ 2026-11-27 (手順 296) 診断の数 (どれも、前に TP 復旧を押してからの分) */
+static atomic_t stall_n;         /* N: 動かしている途中に止まった回数 */
+static atomic_t stall_revived;   /* そのうち、H の読み直しの直後に戻った回数 */
+static atomic_t stall_max_ms;    /* S: 止まっていた長さの最長 (ms) */
+static atomic_t stall_on;        /* 今、止まっている (1) */
+static atomic_t stall_start;     /* そのときの始まり (k_uptime_get_32) */
+static atomic_t h_value_max;     /* X: H の読み直しで読めた値の大きさの最大 */
+static atomic_t h_read_max_ms;   /* T: H の読み直し 1 回にかかった時間の最長 (ms) */
+static atomic_t disp_min_ms = ATOMIC_INIT(-1); /* D: 止まりの始まりと OLED への書き込みの近さの最小 (ms)。-1 = まだない */
+static atomic_t last_disp_ms;    /* OLED へ最後に書いた時刻 (k_uptime_get_32) */
+static atomic_t disp_known;      /* last_disp_ms が入っている (1) */
+
+static void atomic_max_val(atomic_t *a, atomic_val_t v) {
+    atomic_val_t cur;
+
+    do {
+        cur = atomic_get(a);
+        if (v <= cur) {
+            return;
+        }
+    } while (!atomic_cas(a, cur, v));
+}
+
 void split54tp_lpps_watch_low(void) { atomic_inc(&watch_low); }
 
-void split54tp_lpps_watch_high(bool failed) {
+void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms) {
     atomic_inc(&watch_high);
     if (failed) {
         atomic_inc(&watch_err);
     }
+    atomic_max_val(&h_value_max, MAX(abs((int32_t)x), abs((int32_t)y)));
+    atomic_max_val(&h_read_max_ms, (atomic_val_t)MIN(dur_ms, 99999U));
+}
+
+/* ドライバ (src/pointing/lpps.c) が、動かしている途中に止まって H の読み直しを始めたときに呼ぶ */
+void split54tp_lpps_stall_begin(int64_t start_ms) {
+    const uint32_t start = (uint32_t)start_ms;
+
+    atomic_inc(&stall_n);
+    atomic_set(&stall_start, (atomic_val_t)start);
+    atomic_set(&stall_on, 1);
+    if (atomic_get(&disp_known)) {
+        int32_t d = (int32_t)(start - (uint32_t)atomic_get(&last_disp_ms));
+        if (d < 0) {
+            d = -d; /* 止まり始めたあと (見回りが気づくまで) に書いた場合も近さに入れる */
+        }
+        atomic_val_t cur;
+        do {
+            cur = atomic_get(&disp_min_ms);
+            if (cur >= 0 && d >= cur) {
+                break;
+            }
+        } while (!atomic_cas(&disp_min_ms, cur, d));
+    }
+}
+
+/* ドライバが、止まったあとにまた読めたときに呼ぶ */
+void split54tp_lpps_stall_end(uint32_t dur_ms, bool revived) {
+    atomic_set(&stall_on, 0);
+    atomic_max_val(&stall_max_ms, (atomic_val_t)MIN(dur_ms, 999999U));
+    if (revived) {
+        atomic_inc(&stall_revived);
+    }
+}
+
+/* OLED へ書いた (src/display/status_screen.c の描き直し・1 分ごとの全部の書き直し、画面の消灯・点灯) */
+void split54tp_display_note_write(void) {
+    atomic_set(&last_disp_ms, (atomic_val_t)k_uptime_get_32());
+    atomic_set(&disp_known, 1);
 }
 
 void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *low) {
@@ -144,10 +207,24 @@ void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *low) {
     *low = (uint32_t)atomic_clear(&keepalive_low);
 }
 
-void split54tp_lpps_take_watch_counts(uint32_t *low, uint32_t *high, uint32_t *err) {
-    *low = (uint32_t)atomic_clear(&watch_low);
-    *high = (uint32_t)atomic_clear(&watch_high);
-    *err = (uint32_t)atomic_clear(&watch_err);
+void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c) {
+    c->low = (uint32_t)atomic_clear(&watch_low);
+    c->high = (uint32_t)atomic_clear(&watch_high);
+    c->err = (uint32_t)atomic_clear(&watch_err);
+    /* ★ 2026-11-27 (手順 296) 診断 */
+    c->stalls = (uint32_t)atomic_clear(&stall_n);
+    c->revived = (uint32_t)atomic_clear(&stall_revived);
+    uint32_t smax = (uint32_t)atomic_clear(&stall_max_ms);
+    if (atomic_get(&stall_on)) {
+        /* 今も止まっている (止まっている間に TP 復旧を押した) → その長さも入れる。止まりは閉じないので、次もまた数える */
+        uint32_t cur = k_uptime_get_32() - (uint32_t)atomic_get(&stall_start);
+        smax = MAX(smax, cur);
+    }
+    c->stall_max_ms = smax;
+    c->stall_now = atomic_get(&stall_on) != 0;
+    c->value_max = (uint32_t)atomic_clear(&h_value_max);
+    c->read_max_ms = (uint32_t)atomic_clear(&h_read_max_ms);
+    c->display_min_ms = (int32_t)atomic_set(&disp_min_ms, -1);
 }
 
 /* ---------------------------------------------------------------- 自動の読み直し */
@@ -253,3 +330,19 @@ void split54tp_lpps_raw_rescue(int8_t x, int8_t y) {
     note_use(false);
 #endif
 }
+
+/* ---------------------------------------------------------------- 画面の消灯・点灯 (★ 2026-11-27、手順 296) */
+
+/*
+ * ZMK は「使っていない」になると OLED を消し、また使うと点ける (ZMK の display/main.c。BLANK_ON_IDLE)。
+ * どちらも I2C で OLED にコマンドを送るので、診断 (D = 止まりの始まりと OLED への書き込みの近さ) のために時刻を覚える。
+ */
+static int lpps_rescue_activity_listener(const zmk_event_t *eh) {
+    if (as_zmk_activity_state_changed(eh) != NULL) {
+        split54tp_display_note_write();
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(split54tp_lpps_disp, lpps_rescue_activity_listener);
+ZMK_SUBSCRIPTION(split54tp_lpps_disp, zmk_activity_state_changed);

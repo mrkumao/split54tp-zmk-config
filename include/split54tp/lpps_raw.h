@@ -39,4 +39,12 @@ void split54tp_lpps_stuck_read(void);
  *   src/pointing/lpps_rescue.c (CONFIG_SPLIT54TP_LPPS_RESCUE) が数え、TP 復旧の表示の 2 行目に出す。
  */
 void split54tp_lpps_watch_low(void);
-void split54tp_lpps_watch_high(bool failed);
+/* ★ 2026-11-27 (手順 296) 診断: x / y = 3 バイトの読み取りで読めた値 (失敗なら 0)、dur_ms = 2 回の読み取りにかかった時間 */
+void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms);
+
+/*
+ * ★ 2026-11-27 (手順 296) 診断: 動かしている途中に止まった (H の読み直しを始めた) / また読めた。
+ *   start_ms = 止まる前の最後の読み取りの時刻、dur_ms = 止まっていた長さ、revived = H の読み直しのすぐあと (50ms 以内) に戻った
+ */
+void split54tp_lpps_stall_begin(int64_t start_ms);
+void split54tp_lpps_stall_end(uint32_t dur_ms, bool revived);

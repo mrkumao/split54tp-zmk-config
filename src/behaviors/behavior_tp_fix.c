@@ -39,13 +39,13 @@ ZMK_EVENT_IMPL(split54tp_tp_fix_done);
 static void tp_fix_work_cb(struct k_work *work) {
     struct split54tp_lpps_reread_result rr;
     uint32_t zero, move, max_value, keys, sensors, inputs, stuck, low;
-    uint32_t w_low, w_high, w_err;
+    struct split54tp_lpps_watch_counts wc;
 
     /* 数は読む前に取る (この読み取りで出る通知は、次に押したときの数に入る) */
     split54tp_lpps_take_counts(&zero, &move, &max_value);
     split54tp_activity_take_counts(&keys, &sensors, &inputs);
     split54tp_lpps_take_stuck_counts(&stuck, &low); /* ★ 2026-11-18 R / A (手順 232) */
-    split54tp_lpps_take_watch_counts(&w_low, &w_high, &w_err); /* ★ 2026-11-27 L / H / E (手順 293) */
+    split54tp_lpps_take_watch_counts(&wc); /* ★ 2026-11-27 L / H / E (手順 293)、診断の数 (手順 296) */
     split54tp_lpps_reread(&rr, true);
 
     LOG_INF("TP fix: motion %d -> %d, read %d, close %d, events zero %u move %u max %u",
@@ -65,9 +65,7 @@ static void tp_fix_work_cb(struct k_work *work) {
         .input_events = inputs,
         .stuck_reads = stuck,
         .keepalive_low = low,
-        .watch_low = w_low,
-        .watch_high = w_high,
-        .watch_err = w_err,
+        .watch = wc,
     });
 }
 

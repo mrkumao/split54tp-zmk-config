@@ -42,5 +42,22 @@ void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *keepalive_low);
  *   low = L: 待っているのに MOTION が Low のまま → ドライバに読ませた (合図の取りこぼし)
  *   high = H: 待っていて High のまま読み取りがない → 読み直した (LPPS が合図を出していない)
  *   err = E: H の読み直しのうち、I2C の読み取りが失敗した
+ * ★ 2026-11-27 (2 回目、手順 296) 診断の数を足し、構造体で返すようにした
  */
-void split54tp_lpps_take_watch_counts(uint32_t *low, uint32_t *high, uint32_t *err);
+struct split54tp_lpps_watch_counts {
+    uint32_t low;            /* L */
+    uint32_t high;           /* H */
+    uint32_t err;            /* E */
+    uint32_t stalls;         /* N: 動かしている途中に止まった (H の読み直しを始めた) 回数 */
+    uint32_t revived;        /* そのうち、H の読み直しの直後 (50ms 以内) に戻った回数 */
+    uint32_t stall_max_ms;   /* S: 止まっていた長さの最長 (ms)。今も止まっているなら、その長さも入る */
+    bool stall_now;          /* 今も止まっている */
+    uint32_t value_max;      /* X: H の読み直しで読めた値 (X / Y) の大きさの最大。0 = 止まっている間、LPPS は 0 を返していた */
+    uint32_t read_max_ms;    /* T: H の読み直し 1 回 (3 バイト + 閉じる 1 バイト) にかかった時間の最長 (ms) */
+    int32_t display_min_ms;  /* D: 止まりの始まりと OLED への書き込みの近さの最小 (ms)。-1 = 止まりがない / OLED の書き込みがまだない */
+};
+
+void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c);
+
+/* ★ 2026-11-27 (手順 296) OLED へ書いた時刻を覚える (src/display/status_screen.c と、画面の消灯・点灯で呼ぶ) */
+void split54tp_display_note_write(void);

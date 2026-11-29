@@ -46,3 +46,8 @@ if (CONFIG_ZMK_DISPLAY AND CONFIG_ZMK_DISPLAY_STATUS_SCREEN_CUSTOM)
         target_sources(app PRIVATE src/behaviors/behavior_oled_sync.c)
     endif()
 endif()
+
+# ★ 2026-11-29 USB の給電中は OLED を消さない (左右とも。keyboard-project/docs/rev7-修正計画.md 手順 306)
+if (CONFIG_ZMK_DISPLAY AND CONFIG_ZMK_DISPLAY_BLANK_ON_IDLE AND CONFIG_USB_DEVICE_STACK)
+    target_sources(app PRIVATE src/display/oled_usb_awake.c)
+endif()

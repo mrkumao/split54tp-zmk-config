@@ -55,6 +55,18 @@ struct split54tp_lpps_watch_counts {
     uint32_t value_max;      /* X: H の読み直しで読めた値 (X / Y) の大きさの最大。0 = 止まっている間、LPPS は 0 を返していた */
     uint32_t read_max_ms;    /* T: H の読み直し 1 回 (3 バイト + 閉じる 1 バイト) にかかった時間の最長 (ms) */
     int32_t display_min_ms;  /* D: 止まりの始まりと OLED への書き込みの近さの最小 (ms)。-1 = 止まりがない / OLED の書き込みがまだない */
+    /* ★ 2026-11-30 (手順 323、診断の版 2)。stall_max_ms / revived は前と同じ意味で残す (revived = 終わり方 h の数) */
+    uint32_t long_stalls;    /* K: 1 秒以上の止まり (閉じたもの) の数 */
+    uint32_t long_hard;      /* U: そのうち、止まる直前の値 P が 100 以上だった数 */
+    uint32_t long_end_r;     /* K の終わり方: r = 離していた */
+    uint32_t long_end_p;     /*               p = 押していた */
+    uint32_t long_end_h;     /*               h = 成功した読み直し (見回り・2 秒・TP 復旧) の直後 (50ms 以内) */
+    uint32_t long_end_f;     /*               f = 読み取りが失敗した */
+    uint32_t long_end_s;     /*               s = PM の suspend */
+    uint32_t show_ms;        /* S: 表示する止まりの長さ。今止まっていればその止まり、でなければ閉じた止まりの最長 */
+    char show_end;           /* その終わり方。'*' = 今も止まっている / 'r' 'p' 'h' 'f' 's' / 0 = 止まりがない */
+    uint32_t show_p;         /* P: その止まりの直前の値 (生の値の大きさ max(|x|, |y|)) */
+    int32_t since_read_ms;   /* G: 数を取った時点で、ドライバが最後に読めてから (ms)。-1 = まだ読めていない */
 };
 
 void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c);

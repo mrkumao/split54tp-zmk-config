@@ -35,6 +35,10 @@
  *     L = 待っているのに MOTION が Low のまま → ドライバに読ませた / H = High のまま読み取りがない → 読み直した /
  *     E = H のうち I2C の読み取りが失敗した。TP 復旧の表示の 2 行目に出す。
  *     ここの 2 秒の読み直しは、置いている間と、見回りの窓 (押してから 5 秒) が過ぎたあとの受け皿として残す。
+ *   ★ 2026-11-30 (手順 323、診断の版 2) 止まりの記録を k_spinlock で守る形にし、次を足した:
+ *     P (止まる直前の値)・終わり方 (r / p / h / f / s)・1 秒以上の止まりの数 K とその内訳・P が 100 以上の数 U・
+ *     G (TP 復旧を押した時点で、ドライバが最後に読めてから何 ms か)。h は、読み直し (見回りの H・2 秒の読み直し・
+ *     TP 復旧。split54tp_lpps_note_reread) が成功してから 50ms 以内にドライバが読めた止まり。
  *   https://github.com/sekigon-gonnoc/zmk-driver-lpps
  *   https://docs.zephyrproject.org/latest/services/input/index.html
  *   https://github.com/zmkfirmware/zmk/blob/main/app/src/activity.c
@@ -88,6 +92,7 @@ void split54tp_lpps_reread(struct split54tp_lpps_reread_result *r, bool check_af
     r->motion_before = read_motion();
     r->read_ret = (int16_t)i2c_read_dt(&lpps_i2c, buf, sizeof(buf));
     r->close_ret = (int16_t)i2c_read_dt(&lpps_i2c, buf, 1);
+    split54tp_lpps_note_reread(r->read_ret == 0); /* ★ 2026-11-30 (手順 323) 止まりの終わり方 h の判定 */
     if (check_after) {
         k_msleep(REREAD_SETTLE_MS);
         r->motion_after = read_motion();
@@ -132,16 +137,40 @@ static atomic_t watch_err;  /* E: H の読み直しのうち、I2C の読み取�
 void split54tp_lpps_stuck_read(void) { atomic_inc(&stuck_reads); }
 
 /* ★ 2026-11-27 (手順 296) 診断の数 (どれも、前に TP 復旧を押してからの分) */
-static atomic_t stall_n;         /* N: 動かしている途中に止まった回数 */
-static atomic_t stall_revived;   /* そのうち、H の読み直しの直後に戻った回数 */
-static atomic_t stall_max_ms;    /* S: 止まっていた長さの最長 (ms) */
-static atomic_t stall_on;        /* 今、止まっている (1) */
-static atomic_t stall_start;     /* そのときの始まり (k_uptime_get_32) */
 static atomic_t h_value_max;     /* X: H の読み直しで読めた値の大きさの最大 */
 static atomic_t h_read_max_ms;   /* T: H の読み直し 1 回にかかった時間の最長 (ms) */
 static atomic_t disp_min_ms = ATOMIC_INIT(-1); /* D: 止まりの始まりと OLED への書き込みの近さの最小 (ms)。-1 = まだない */
 static atomic_t last_disp_ms;    /* OLED へ最後に書いた時刻 (k_uptime_get_32) */
 static atomic_t disp_known;      /* last_disp_ms が入っている (1) */
+
+/*
+ * ★ 2026-11-30 (手順 323、診断の版 2) 止まりの記録。いくつもの値をまとめて変えるので k_spinlock で守る
+ *   (呼ぶのはほぼ system work queue。PM の suspend だけ別のスレッドの見込み)。
+ *   止まりの数え方 (いつ始まり、いつ終わるか) は src/pointing/lpps.c の「変えた所 11・12」。
+ */
+#define STALL_LONG_MS 1000  /* K: これ以上の止まりを「長い」とする */
+#define STALL_HARD_P 100    /* U: 止まる直前の値がこれ以上 (普段の最大は V61〜64、手順 209・232) */
+#define STALL_REVIVE_MS 50  /* h: 成功した読み直しから、これ以内にドライバが読めたら「読み直しの直後に戻った」 */
+
+static struct k_spinlock stall_lock;
+static struct {
+    uint32_t n;        /* N: 止まり (動かしている途中に止まった) の数 */
+    uint32_t revived;  /* そのうち終わり方 h の数 (長さによらず) */
+    uint32_t max_ms;   /* 閉じた止まりの最長 */
+    char max_end;      /* その終わり方 (0 = 閉じた止まりがない) */
+    uint8_t max_p;     /* その直前の値 */
+    uint32_t long_n;   /* K */
+    uint32_t long_hard; /* U */
+    uint32_t long_r, long_p, long_h, long_f, long_s; /* K の終わり方 */
+    bool on;           /* 今止まっている */
+    uint32_t on_start; /* その始まり (k_uptime_get_32) */
+    uint8_t on_p;      /* その直前の値 */
+} stall;
+
+static atomic_t reread_ok_ms;    /* 最後に読み直し (MOTION と関係なく読む) が成功した時刻 (k_uptime_get_32) */
+static atomic_t reread_ok_known; /* reread_ok_ms が入っている (1) */
+static atomic_t last_read_ms;    /* G: ドライバが最後に読めた時刻 (k_uptime_get_32、split54tp_lpps_raw_rescue で入れる) */
+static atomic_t read_known;      /* last_read_ms が入っている (1) */
 
 static void atomic_max_val(atomic_t *a, atomic_val_t v) {
     atomic_val_t cur;
@@ -165,13 +194,25 @@ void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms)
     atomic_max_val(&h_read_max_ms, (atomic_val_t)MIN(dur_ms, 99999U));
 }
 
-/* ドライバ (src/pointing/lpps.c) が、動かしている途中に止まって H の読み直しを始めたときに呼ぶ */
-void split54tp_lpps_stall_begin(int64_t start_ms) {
-    const uint32_t start = (uint32_t)start_ms;
+/* ★ 2026-11-30 (手順 323) MOTION と関係なく読み直した (見回りの H はドライバから、2 秒の読み直しと TP 復旧はここの split54tp_lpps_reread から) */
+void split54tp_lpps_note_reread(bool ok) {
+    if (ok) {
+        atomic_set(&reread_ok_ms, (atomic_val_t)k_uptime_get_32());
+        atomic_set(&reread_ok_known, 1);
+    }
+}
 
-    atomic_inc(&stall_n);
-    atomic_set(&stall_start, (atomic_val_t)start);
-    atomic_set(&stall_on, 1);
+/* ドライバ (src/pointing/lpps.c) が、動かしている途中に止まって H の読み直しを始めたときに呼ぶ。p = 止まる直前の値 */
+void split54tp_lpps_stall_begin(int64_t start_ms, uint8_t p) {
+    const uint32_t start = (uint32_t)start_ms;
+    k_spinlock_key_t key = k_spin_lock(&stall_lock);
+
+    stall.n++;
+    stall.on = true;
+    stall.on_start = start;
+    stall.on_p = p;
+    k_spin_unlock(&stall_lock, key);
+
     if (atomic_get(&disp_known)) {
         int32_t d = (int32_t)(start - (uint32_t)atomic_get(&last_disp_ms));
         if (d < 0) {
@@ -187,13 +228,43 @@ void split54tp_lpps_stall_begin(int64_t start_ms) {
     }
 }
 
-/* ドライバが、止まったあとにまた読めたときに呼ぶ */
-void split54tp_lpps_stall_end(uint32_t dur_ms, bool revived) {
-    atomic_set(&stall_on, 0);
-    atomic_max_val(&stall_max_ms, (atomic_val_t)MIN(dur_ms, 999999U));
-    if (revived) {
-        atomic_inc(&stall_revived);
+/*
+ * ドライバが、止まりのあと最初に読んだとき (または PM の suspend) に呼ぶ。kind = 'r' / 'p' / 'f' / 's' (lpps_raw.h)。
+ * 読めた ('r' / 'p') のが、成功した読み直しから STALL_REVIVE_MS 以内なら 'h' にする
+ * (読み直しが効いたのか、たまたま近かったのかは分けられない)。
+ */
+void split54tp_lpps_stall_end(uint32_t dur_ms, char kind) {
+    if ((kind == 'r' || kind == 'p') && atomic_get(&reread_ok_known) &&
+        k_uptime_get_32() - (uint32_t)atomic_get(&reread_ok_ms) <= STALL_REVIVE_MS) {
+        kind = 'h';
     }
+
+    k_spinlock_key_t key = k_spin_lock(&stall_lock);
+    const uint8_t p = stall.on ? stall.on_p : 0;
+
+    stall.on = false;
+    if (kind == 'h') {
+        stall.revived++;
+    }
+    if (stall.max_end == 0 || dur_ms > stall.max_ms) {
+        stall.max_ms = dur_ms;
+        stall.max_end = kind;
+        stall.max_p = p;
+    }
+    if (dur_ms >= STALL_LONG_MS) {
+        stall.long_n++;
+        if (p >= STALL_HARD_P) {
+            stall.long_hard++;
+        }
+        switch (kind) {
+        case 'r': stall.long_r++; break;
+        case 'p': stall.long_p++; break;
+        case 'h': stall.long_h++; break;
+        case 'f': stall.long_f++; break;
+        default: stall.long_s++; break;
+        }
+    }
+    k_spin_unlock(&stall_lock, key);
 }
 
 /* OLED へ書いた (src/display/status_screen.c の描き直し・1 分ごとの全部の書き直し、画面の消灯・点灯) */
@@ -208,23 +279,53 @@ void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *low) {
 }
 
 void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c) {
+    const uint32_t now = k_uptime_get_32();
+
     c->low = (uint32_t)atomic_clear(&watch_low);
     c->high = (uint32_t)atomic_clear(&watch_high);
     c->err = (uint32_t)atomic_clear(&watch_err);
-    /* ★ 2026-11-27 (手順 296) 診断 */
-    c->stalls = (uint32_t)atomic_clear(&stall_n);
-    c->revived = (uint32_t)atomic_clear(&stall_revived);
-    uint32_t smax = (uint32_t)atomic_clear(&stall_max_ms);
-    if (atomic_get(&stall_on)) {
-        /* 今も止まっている (止まっている間に TP 復旧を押した) → その長さも入れる。止まりは閉じないので、次もまた数える */
-        uint32_t cur = k_uptime_get_32() - (uint32_t)atomic_get(&stall_start);
-        smax = MAX(smax, cur);
+
+    /* ★ 2026-11-30 (手順 323) 止まりの記録を取って 0 に戻す。今の止まり (on) は閉じないので、次もまた数える */
+    k_spinlock_key_t key = k_spin_lock(&stall_lock);
+    const uint32_t cur = stall.on ? now - stall.on_start : 0;
+
+    c->stalls = stall.n;
+    c->revived = stall.revived;
+    c->stall_max_ms = MAX(stall.max_ms, cur); /* 手順 296 と同じ意味 (今の止まりも入れた最長) */
+    c->stall_now = stall.on;
+    c->long_stalls = stall.long_n;
+    c->long_hard = stall.long_hard;
+    c->long_end_r = stall.long_r;
+    c->long_end_p = stall.long_p;
+    c->long_end_h = stall.long_h;
+    c->long_end_f = stall.long_f;
+    c->long_end_s = stall.long_s;
+    if (stall.on) {
+        c->show_ms = cur;
+        c->show_end = '*';
+        c->show_p = stall.on_p;
+    } else {
+        c->show_ms = stall.max_ms;
+        c->show_end = stall.max_end;
+        c->show_p = stall.max_p;
     }
-    c->stall_max_ms = smax;
-    c->stall_now = atomic_get(&stall_on) != 0;
+    stall.n = 0;
+    stall.revived = 0;
+    stall.max_ms = 0;
+    stall.max_end = 0;
+    stall.max_p = 0;
+    stall.long_n = 0;
+    stall.long_hard = 0;
+    stall.long_r = stall.long_p = stall.long_h = stall.long_f = stall.long_s = 0;
+    k_spin_unlock(&stall_lock, key);
+
     c->value_max = (uint32_t)atomic_clear(&h_value_max);
     c->read_max_ms = (uint32_t)atomic_clear(&h_read_max_ms);
     c->display_min_ms = (int32_t)atomic_set(&disp_min_ms, -1);
+    /* ★ 2026-11-30 (手順 323) G: ドライバが最後に読めてから (TP 復旧は、数を取ってから読み直すので、その読み直しは入らない) */
+    c->since_read_ms = atomic_get(&read_known)
+                           ? (int32_t)MIN(now - (uint32_t)atomic_get(&last_read_ms), (uint32_t)INT32_MAX)
+                           : -1;
 }
 
 /* ---------------------------------------------------------------- 自動の読み直し */
@@ -319,6 +420,9 @@ SYS_INIT(keepalive_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
  *   ドライバの読み取り (system work queue) の中で呼ばれる。I2C は使わない。
  */
 void split54tp_lpps_raw_rescue(int8_t x, int8_t y) {
+    /* ★ 2026-11-30 (手順 323) G: ドライバが最後に読めた時刻 (値が 0 でも) */
+    atomic_set(&last_read_ms, (atomic_val_t)k_uptime_get_32());
+    atomic_set(&read_known, 1);
     if (x == 0 && y == 0) {
         atomic_inc(&zero_events);
         return;

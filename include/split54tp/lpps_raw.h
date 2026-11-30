@@ -44,7 +44,18 @@ void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms)
 
 /*
  * ★ 2026-11-27 (手順 296) 診断: 動かしている途中に止まった (H の読み直しを始めた) / また読めた。
- *   start_ms = 止まる前の最後の読み取りの時刻、dur_ms = 止まっていた長さ、revived = H の読み直しのすぐあと (50ms 以内) に戻った
+ *   start_ms = 止まる前の最後の読み取りの時刻、dur_ms = 止まっていた長さ
+ * ★ 2026-11-30 (手順 323、診断の版 2) 引数を変えた:
+ *   begin の p = 止まる直前 (最後に読めた) 生の値の大きさ max(|x|, |y|)。
+ *   end の kind = 止まりのあと最初のドライバの読み取りの結果:
+ *     'r' = 読めて、離していた (引く量以下) / 'p' = 読めて、押していた / 'f' = 読み取りが失敗した / 's' = PM の suspend で閉じた。
+ *     'h' (成功した読み直しの直後) は、lpps_rescue.c が split54tp_lpps_note_reread の時刻から決める。
  */
-void split54tp_lpps_stall_begin(int64_t start_ms);
-void split54tp_lpps_stall_end(uint32_t dur_ms, bool revived);
+void split54tp_lpps_stall_begin(int64_t start_ms, uint8_t p);
+void split54tp_lpps_stall_end(uint32_t dur_ms, char kind);
+
+/*
+ * ★ 2026-11-30 (手順 323) LPPS を MOTION と関係なく読み直した (見回りの H・2 秒の読み直し・TP 復旧)。
+ *   ok = 3 バイトの読み取りが成功した。止まりの終わり方 'h' の判定に使う (src/pointing/lpps_rescue.c)
+ */
+void split54tp_lpps_note_reread(bool ok);

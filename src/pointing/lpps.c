@@ -92,6 +92,16 @@
  *      ・H の読み直し 1 回 (3 バイト + 閉じる 1 バイト) にかかった時間の最長 (2026-10-03 の確かめでは、High のときに話しかけると
  *        LPPS が SCL を押さえる。失敗するまで押さえると、その間 system work queue と I2C が止まる)
  *      ・止まりの始まりと、OLED への書き込み (src/display/status_screen.c) の近さの最小 (OLED の書き込みがきっかけかを見る)
+ *
+ * ★ 2026-11-30 変えた所 (手順 323、診断の版 2。動きは 10 と同じ)
+ *  12. 実機 (手順 319・321): `S7 X127 D16 E35` / `N7/1 T999`、`S7 X127 D11 E119` / `N68/25`。X127 (8 ビットの上限) が 2 回続いたが、
+ *      「強く押して値が上限に張り付くと合図が止まる」のか「止まったので強く押した」のかが分けられなかった。また、止まりは
+ *      ドライバの読み取り 1 回で終わる (値は見ない) ので、H を押して戻ったのかも分からなかった (手順 322)。そこで:
+ *      ・止まる直前に読めた生の値の大きさ P (max(|x|, |y|)) を、止まりの始まりと一緒に渡す (last_mag)
+ *      ・止まりを閉じるのを、読み取りの前から、読んだ結果を見たあと (lpps_watch_stall_close) に移し、終わり方を渡す:
+ *        r = 読めて離していた (引く量以下) / p = 読めて押していた / f = 読み取りが失敗した / s = PM の suspend
+ *        (h = 成功した読み直しの直後は lpps_rescue.c が決める。見回りの H の読み直しの成功は split54tp_lpps_note_reread で知らせる)
+ *      数え方と表示は src/pointing/lpps_rescue.c と src/display/status_screen.c。
  */
 
 #include <stdint.h>
@@ -161,7 +171,8 @@ struct lpps_data {
     /* ★ 2026-11-27 (手順 296) 診断: 動かしている途中に止まった (H の読み直しを始めた) ことと、その始まり・最後に読み直しが成功した時刻 */
     bool in_stall;
     int64_t stall_start_ms;
-    int64_t last_h_ok_ms;
+    /* ★ 2026-11-30 (手順 323、診断の版 2) 最後に読めた生の値の大きさ max(|x|, |y|)。止まりの直前の値 P として渡す */
+    uint8_t last_mag;
 #endif
 };
 
@@ -337,7 +348,8 @@ static void lpps_watch_work_handler(struct k_work *work) {
                     data->in_stall = true;
                     data->stall_start_ms = data->last_io_ms;
 #if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
-                    split54tp_lpps_stall_begin(data->stall_start_ms);
+                    /* ★ 2026-11-30 (手順 323) 止まる直前の値 P も渡す */
+                    split54tp_lpps_stall_begin(data->stall_start_ms, data->last_mag);
 #endif
                 }
 
@@ -349,11 +361,10 @@ static void lpps_watch_work_handler(struct k_work *work) {
                 const int64_t t1 = k_uptime_get();
 
                 data->last_io_ms = t1;
-                if (r1 == 0) {
-                    data->last_h_ok_ms = t1; /* 手順 168 は「0 -5」(3 バイトは成功) で戻った */
-                }
                 LOG_DBG("watch: reread while high, read %d, close %d, %d ms", r1, r2, (int)(t1 - t0));
 #if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+                /* ★ 2026-11-30 (手順 323) 読み直しの成功 (3 バイトが読めた。手順 168 は「0 -5」で戻った) を知らせる。終わり方 h の判定 */
+                split54tp_lpps_note_reread(r1 == 0);
                 /* ★ 2026-11-27 (手順 296) 診断: 読めた値 (止まっている間も LPPS が力を測っているか) と、かかった時間
                  *   (2026-10-03 の確かめでは、High のときに話しかけると LPPS が SCL を押さえる = クロックストレッチ) */
                 split54tp_lpps_watch_high(r1 < 0 || r2 < 0, (r1 == 0) ? (int8_t)vals[0] : 0,
@@ -364,6 +375,23 @@ static void lpps_watch_work_handler(struct k_work *work) {
     }
 
     k_work_reschedule(&data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS));
+}
+
+/*
+ * ★ 2026-11-30 (手順 323、診断の版 2) 止まりの途中なら閉じて、長さと終わり方を lpps_rescue.c へ渡す。
+ *   kind: 'r' = 読めて離していた / 'p' = 読めて押していた / 'f' = 読み取りが失敗した / 's' = PM の suspend。
+ *   (手順 296 では読み取りの前に閉じていたので、読めたか・どんな値だったかが分からなかった)
+ */
+static void lpps_watch_stall_close(struct lpps_data *data, char kind) {
+    if (!data->in_stall) {
+        return;
+    }
+    data->in_stall = false;
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+    split54tp_lpps_stall_end((uint32_t)(k_uptime_get() - data->stall_start_ms), kind);
+#else
+    ARG_UNUSED(kind);
+#endif
 }
 
 /* 押している読み取りのたびに呼ぶ (lpps_filter、system work queue)。見回りが止まっていたら動かす */
@@ -554,14 +582,7 @@ static void lpps_motion_work_handler(struct k_work *work) {
     /* ★ 2026-11-27 (手順 293) 見回りに「読んだ」ことを知らせる (成功・失敗とも) */
     data->io_count++;
     data->last_io_ms = k_uptime_get();
-    /* ★ 2026-11-27 (手順 296) 診断: 止まっていたなら、ここで戻った。H の読み直しの成功から 50ms 以内なら「読み直しで戻った」 */
-    if (data->in_stall) {
-        data->in_stall = false;
-#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
-        split54tp_lpps_stall_end((uint32_t)(data->last_io_ms - data->stall_start_ms),
-                                 data->last_io_ms - data->last_h_ok_ms <= 50);
-#endif
-    }
+    /* ★ 2026-11-30 (手順 323) 止まりを閉じるのは、読んだ結果を見てから (下の lpps_watch_stall_close) に移した */
 #endif
     ret = i2c_read_dt(&cfg->i2c, transfer_bytes, sizeof(transfer_bytes));
     LOG_DBG("I2C read: data=%02X %02X %02X", transfer_bytes[0], transfer_bytes[1],
@@ -574,6 +595,9 @@ static void lpps_motion_work_handler(struct k_work *work) {
         LOG_ERR("I2C read failed: %d", ret);
         /* ★ 2026-11-14 失敗しても、バスを閉じる 1 バイトの読み取りは行う (元は飛ばしていた) */
         (void)lpps_i2c_read_reg(dev, 0, transfer_bytes, 1);
+#if LPPS_WATCH
+        lpps_watch_stall_close(data, 'f'); /* ★ 2026-11-30 (手順 323) 止まりのあと最初の読み取りが失敗した */
+#endif
         lpps_interrupt_enable_when_inactive(data);
         return;
     }
@@ -596,10 +620,20 @@ static void lpps_motion_work_handler(struct k_work *work) {
     int32_t dx = 0;
     int32_t dy = 0;
 
+#if LPPS_WATCH
+    /* ★ 2026-11-30 (手順 323) 止まる直前の値 P のために、読めた値の大きさを覚える */
+    data->last_mag = (uint8_t)MAX(abs((int32_t)x), abs((int32_t)y));
+#endif
+
     if (lpps_filter(data, x, y, &dx, &dy)) {
         input_report_rel(dev, INPUT_REL_X, dx, false, K_FOREVER);
         input_report_rel(dev, INPUT_REL_Y, dy, true, K_FOREVER);
     }
+
+#if LPPS_WATCH
+    /* ★ 2026-11-30 (手順 323) 止まりのあと最初に読めた。lpps_filter が決めた「押していた / 離していた」で終わり方を分ける */
+    lpps_watch_stall_close(data, data->last_read_active ? 'p' : 'r');
+#endif
 
     lpps_interrupt_enable_when_inactive(data);
 }
@@ -721,12 +755,8 @@ static int lpps_pm_action(const struct device *dev, enum pm_device_action action
         /* ★ 2026-11-27 (手順 293) 見回りも止める */
         k_work_cancel_delayable(&data->watch_work);
         data->watching = false;
-        if (data->in_stall) { /* ★ 2026-11-27 (手順 296) 止まりの途中なら閉じる (戻っていない扱い) */
-            data->in_stall = false;
-#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
-            split54tp_lpps_stall_end((uint32_t)(k_uptime_get() - data->stall_start_ms), false);
-#endif
-        }
+        /* ★ 2026-11-27 (手順 296) 止まりの途中なら閉じる。★ 2026-11-30 (手順 323) 終わり方 s */
+        lpps_watch_stall_close(data, 's');
 #endif
         if (gpio_is_ready_dt(&cfg->irq_gpio)) {
             ret = lpps_interrupt_configure(dev, GPIO_INT_DISABLE);

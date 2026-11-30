@@ -375,64 +375,69 @@ static char motion_char(int8_t level) { return (level < 0) ? '?' : (level ? 'H' 
  */
 static void fix_store(const struct split54tp_tp_fix_done *f) {
     char text[40];
-    char result[16];
     const struct split54tp_lpps_watch_counts *w = &f->watch;
 
-    if (f->read_ret == 0 && f->close_ret == 0) {
-        snprintf(result, sizeof(result), "ok");
-    } else {
-        snprintf(result, sizeof(result), "%d %d", f->read_ret, f->close_ret);
-    }
-
     /*
-     * ★ 2026-11-27 (2 回目、手順 296) 診断の版。Z / M (上限の 999 になって役に立たなくなった) をやめ、
-     *   N = 動かしている途中に止まった回数 / そのうち H の読み直しの直後に戻った回数、
-     *   T = H の読み直し 1 回にかかった時間の最長 (ms、999 で止める。LPPS が SCL を押さえて I2C の待ちの上限まで行くと約 1000) を出す。
-     *   例: "H>H ok N3/1 T999"。16 文字に入らなければ T、N の順に省く。
+     * ★ 2026-11-30 (手順 323、診断の版 2)。表示は 2 行 (どちらも 16 文字まで)。数は前に TP 復旧を押してからの分
+     *   (src/pointing/lpps_rescue.c)。手順 296 の D・T・E・H・L・A は出さない (数えるのは続けている)。
+     * 1 行目の例 "H G12 S7r P127 N68":
+     *   先頭 = この TP 復旧で読み直す前の MOTION (H / L / ?)。読み直しが失敗したら後ろに ! (前の "H>H ok" の代わり)。
+     *   G = 押した時点で、ドライバが最後に読めてから何秒か (- = まだ読めていない)。数秒以上なら、押す直前まで読めていなかった。
+     *   S = 止まりの長さ (秒、切り捨て) と終わり方の 1 文字。今止まっていれば その止まりと * 、でなければ閉じた止まりの最長。
+     *       終わり方: r = 離していた / p = 押していた / h = 読み直しの直後 / f = 読み取りの失敗 / s = suspend。止まりがなければ S-。
+     *   P = その止まりの直前の値 (生の値の大きさ。普段の最大は 61〜64、上限 127)。N = 止まりの数 (入れば)。
+     *   16 文字に入らなければ N、P の順に省く。
      */
-    char b = motion_char(f->motion_before);
-    char a = motion_char(f->motion_after);
+    char head[4];
+    char gstr[8];
+    char sstr[8];
+    const bool reread_failed = (f->read_ret < 0 || f->close_ret < 0);
+
+    snprintf(head, sizeof(head), "%c%s", motion_char(f->motion_before), reread_failed ? "!" : "");
+    if (w->since_read_ms < 0) {
+        snprintf(gstr, sizeof(gstr), "-");
+    } else {
+        snprintf(gstr, sizeof(gstr), "%u", (unsigned int)MIN((uint32_t)w->since_read_ms / 1000U, 999U));
+    }
+    if (w->show_end == 0) {
+        snprintf(sstr, sizeof(sstr), "-");
+    } else {
+        snprintf(sstr, sizeof(sstr), "%u%c", (unsigned int)MIN(w->show_ms / 1000U, 999U), w->show_end);
+    }
+    unsigned int pv = MIN(w->show_p, 999U);
     unsigned int n = MIN(w->stalls, 99U);
-    unsigned int nr = MIN(w->revived, 99U);
-    unsigned int t = MIN(w->read_max_ms, 999U);
-    if (snprintf(text, sizeof(text), "%c>%c %s N%u/%u T%u", b, a, result, n, nr, t) > TP_LINE_CHARS &&
-        snprintf(text, sizeof(text), "%c>%c %s N%u/%u", b, a, result, n, nr) > TP_LINE_CHARS) {
-        snprintf(text, sizeof(text), "%c>%c %s", b, a, result);
+    if (w->show_end == 0) {
+        if (snprintf(text, sizeof(text), "%s G%s S%s N%u", head, gstr, sstr, n) > TP_LINE_CHARS) {
+            snprintf(text, sizeof(text), "%s G%s S%s", head, gstr, sstr);
+        }
+    } else if (snprintf(text, sizeof(text), "%s G%s S%s P%u N%u", head, gstr, sstr, pv, n) > TP_LINE_CHARS &&
+               snprintf(text, sizeof(text), "%s G%s S%s P%u", head, gstr, sstr, pv) > TP_LINE_CHARS) {
+        snprintf(text, sizeof(text), "%s G%s S%s", head, gstr, sstr);
     }
 
     /*
-     * ★ 2026-11-27 (2 回目、手順 296) もう 1 行は診断の値 (src/pointing/lpps_rescue.c、前に TP 復旧を押してからの分):
-     *   S = 止まっていた長さの最長 (秒、切り捨て)。今も止まっていれば後ろに * /
-     *   X = H の読み直しで読めた値の大きさの最大 (0 = 止まっている間、LPPS は 0 を返した) /
-     *   D = 止まりの始まりと OLED への書き込みの近さの最小 (ms、999 で止める。- = 止まりがない) /
-     *   E = H の読み直しのうち I2C が失敗した数。続けて H (読み直しの数)・L (取りこぼし)・A (2 秒の読み直しが Low で読んだ)。
-     *   16 文字に入らなければ A・L・H・E・D の順に省く。例: "S21* X0 D999 E19"。
-     *   前の V・R・K・I は出さない (手順 293 までの数。ドリフトの確かめは済んだ)。
+     * 2 行目の例 "K5 U4 r3p1h1 X127":
+     *   K = 1 秒以上の止まり (閉じたもの) の数 / U = そのうち止まる直前の値 P が 100 以上だった数 /
+     *   r・p・h (と、あれば f・s) = K の終わり方の内訳 / X = 見回りの読み直しで読めた値の大きさの最大 (入れば)。
+     *   16 文字に入らなければ X、U の順に省く。
      */
     char text2[40];
-    char dstr[8];
-    unsigned int ssec = MIN(w->stall_max_ms / 1000U, 999U);
-    const char *snow = w->stall_now ? "*" : "";
+    char ends[32];
+    unsigned int k = MIN(w->long_stalls, 99U);
+    unsigned int u = MIN(w->long_hard, 99U);
     unsigned int xv = MIN(w->value_max, 999U);
-    unsigned int we = MIN(w->err, 999U);
-    unsigned int wh = MIN(w->high, 999U);
-    unsigned int wl = MIN(w->low, 999U);
-    unsigned int low = MIN(f->keepalive_low, 999U); /* 1 行目の a (MOTION の後) と別の名前にする */
-    if (w->display_min_ms < 0) {
-        snprintf(dstr, sizeof(dstr), "-");
-    } else {
-        snprintf(dstr, sizeof(dstr), "%u", (unsigned int)MIN(w->display_min_ms, 999));
+    int len = snprintf(ends, sizeof(ends), "r%up%uh%u", (unsigned int)MIN(w->long_end_r, 99U),
+                       (unsigned int)MIN(w->long_end_p, 99U), (unsigned int)MIN(w->long_end_h, 99U));
+    if (w->long_end_f > 0 && len > 0 && len < (int)sizeof(ends)) {
+        len += snprintf(ends + len, sizeof(ends) - len, "f%u", (unsigned int)MIN(w->long_end_f, 99U));
     }
-    if (snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u H%u L%u A%u", ssec, snow, xv, dstr, we, wh,
-                 wl, low) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u H%u L%u", ssec, snow, xv, dstr, we, wh,
-                 wl) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u H%u", ssec, snow, xv, dstr, we, wh) >
-            TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "S%u%s X%u D%s E%u", ssec, snow, xv, dstr, we) >
-            TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "S%u%s X%u D%s", ssec, snow, xv, dstr) > TP_LINE_CHARS) {
-        snprintf(text2, sizeof(text2), "S%u%s X%u", ssec, snow, xv);
+    if (w->long_end_s > 0 && len > 0 && len < (int)sizeof(ends)) {
+        snprintf(ends + len, sizeof(ends) - len, "s%u", (unsigned int)MIN(w->long_end_s, 99U));
+    }
+    if (snprintf(text2, sizeof(text2), "K%u U%u %s X%u", k, u, ends, xv) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "K%u U%u %s", k, u, ends) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "K%u %s", k, ends) > TP_LINE_CHARS) {
+        snprintf(text2, sizeof(text2), "K%u U%u", k, u);
     }
 
     k_mutex_lock(&fix_mutex, K_FOREVER);

@@ -1,0 +1,10 @@
+# split54tp 用 (2026-12-01、keyboard-project/docs/rev7-修正計画.md 手順 324)
+# OS を選ぶ (src/behaviors/behavior_os_select.c → src/os_layers.c)。
+#   param1: OS のレイヤーの番号 (キーマップの MAC / WIN / IOS / ANDROID / LINUX)
+#   すぐその OS のレイヤーにして、今の接続先 (USB か、選んでいる BT の番号) の OS として覚える。
+
+description: Select the OS layer and remember it for the current BLE profile / USB
+
+compatible: "zmk,behavior-split54tp-os-select"
+
+include: one_param.yaml

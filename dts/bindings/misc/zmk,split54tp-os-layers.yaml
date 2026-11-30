@@ -1,6 +1,8 @@
 # ★ 2026-11-15 split54tp: BT のプロファイルごとの OS のレイヤー (src/os_layers.c)
 #   選んでいる BT の相手とつながったとき、その OS のレイヤーになっていなければ合わせる。
-description: split54tp OS layer per BLE profile
+# ★ 2026-12-01 接続先 (BT の番号 / USB) ごとに OS を覚えるようにした (手順 324)。
+#   profile-layers は「OS のレイヤーの並び」(位置 = OS の番号) と「BT の番号ごとの最初の OS」を兼ねる。
+description: split54tp OS layers (remembered per BLE profile / USB)
 
 compatible: "zmk,split54tp-os-layers"
 
@@ -9,5 +11,7 @@ properties:
     type: array
     required: true
     description: |
-      BT のプロファイルの番号 (0 から) ごとの OS のレイヤーの番号。
+      OS のレイヤーの番号の並び。並びの位置が OS の番号 (0 から) で、覚えるのはこの番号。
+      BT のプロファイルの番号 i (0 から) の最初の OS は i 番目 (OS を選ぶまで)。
       並びの中のレイヤーを「OS のレイヤー」とみなし、合わせるときはほかの OS のレイヤーを外す。
+      順番を変えると、覚えた内容と OLED の名前 (status_screen.c の OS_SHORT_NAMES) がずれる。

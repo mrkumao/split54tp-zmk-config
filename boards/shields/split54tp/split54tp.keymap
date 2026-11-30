@@ -23,6 +23,7 @@
  *     ゴースト (2026-11-15 配線表から計算、2 キー同時。L1 / L2 の親指はゴーストが立たない位置):
  *       B (Studio解除) が立つのは 1 + D・2 + C、N が立つのは , + 9・0 + K、Tab (Del) は 1 + Z、BS (Del) は / + 0 (どれもふだん同時に押さない)。
  *       B・N・Tab・BS をほかのキーと一緒に押して立つものに、書き換え・ペアリング・BT 消去はない。
+ *       → 2026-11-23 からはファームでゴーストを捨てるので、これらは立たない (下の「チャーリープレックスのゴースト」の ★ 2026-11-23)。
  *   ⚠ 2026-11-15 レイヤーの数と並びを変えた (7 → 27 枚)。Studio で保存したことがあれば、Studio の "Restore Stock Settings" を実行すること。
  *   ⚠ 切断するか、Studio上で一定時間操作しないと再びロックされる。
  *     https://zmk.dev/docs/keymaps/behaviors/studio-unlock
@@ -48,10 +49,18 @@
 
  * ★★ チャーリープレックスのゴースト (2026-09-12 実機で確定) ★★
  *
+ *   ★ 2026-11-23 ファームでゴーストを捨てるようにした (自作のキースキャン zmk,split54tp-kscan-charlieplex。
+ *     split54tp.dtsi の kscan0、src/kscan/kscan_charlieplex_noghost.c。keyboard-project/docs/rev7-修正計画.md 手順 276〜278)。
+ *     どのキーを同時に押しても、押していないキーは出ない (実機で確かめたのは 5 → 1 で Q・5 → 2 で S が出なくなったこと。ほかは計算)。
+ *     代わりに、ゴーストになる組を押したまま、ゴーストが出ていた位置のキーを本当に押すと、どれかを離すまで出ない
+ *     (例: 5 と 1 を押したまま Q。電気的に区別できないため)。
+ *     このファイルの各所にある「ゴースト (計算)」の注意は、割り当てを決めたときの記録として残す (今は立たない)。
+ *
  *   内側親指 RC(5,6) を押している間、sense線5のキー (7/U/J/M) を押すと
  *   ダイオードが直列につながり、sense線6の同じ行 (6/Y/H/N) が
  *   「押された」ことになる。逆に drive線6のキー (9/O/L/.) を押すと
  *   (0/P/;//) が立つ。これは電気的な制約でファームでは直せない。
+ *   (← 2026-11-23 訂正: 読み取りは変えられないが、ファームでゴーストを見分けて捨てられる。上の ★ 2026-11-23)
  *
  *   実害の例: L2 + M → ゴーストで N が立ち、旧配置の &bootloader が発火して
  *             右半身がブートローダに入る (2026-09-12 に3時間を費やした)
@@ -141,11 +150,16 @@
  *   差分のレイヤーは &trans ばかりで、違うキーだけを書く。Studio でも OS ごとに変えられる。
  *   「OS の L1」などは条件付きレイヤー (下の conditional_layers) で、その OS と L1 の両方が有効な間だけ重なる。
  *     https://zmk.dev/docs/keymaps/conditional-layers
- *   BT1〜5 と OS は 1 対 1 (今は。ユーザーは将来、接続先と OS を別に選びたい):
- *     BT1 = Mac / BT2 = Windows / BT3 = iOS / BT4 = Android / BT5 = Linux
- *   OS のレイヤーは Ctrl + 1〜5 (L1 / L2 / L3) とペアリングのキー (設定レイヤー) で切り替わるほか、
- *   選んでいる BT の相手とつながったときにも自動で合わせる (下の os_layers と src/os_layers.c)。
+ * ★ 2026-12-01 BT の番号と OS を別々に選ぶ (ユーザー指定。keyboard-project/docs/rev7-修正計画.md 手順 324)。
+ *   BT を選ぶ = L1 + Ctrl + 1〜5 (Mac / iOS の L1 は Cmd も)。選ぶと、その番号で覚えている OS になる。
+ *   OS を選ぶ = L2 / L3 + Ctrl + 1〜5 (1 Mac / 2 Win / 3 iOS / 4 Android / 5 Linux。下の os_1〜os_5)。
+ *     すぐその OS にして、今の接続先 (BT の番号 / USB) の OS として覚える (電源を切っても残る。src/os_layers.c)。
+ *     例: BT3 = iPad と BT4 = iPhone をどちらも iOS に / Mac の上の VM の Linux では BT1 のまま 5 (Linux)、戻るときは 1 (Mac)。
+ *   BT の番号の最初の OS は前と同じ: BT1 = Mac / BT2 = Windows / BT3 = iOS / BT4 = Android / BT5 = Linux。
+ *   USB も別に 1 つ覚える (まだ選んでいなければ、USB に切り替えても OS は変えない)。
+ *   選んでいる BT の相手とつながったときや、USB と BT を切り替えたときにも合わせる (下の os_layers と src/os_layers.c)。
  *   電源を入れた直後は Base だけで、相手とつながると、その OS のレイヤーになる。
+ *   (2026-11-15〜11-30 は BT1〜5 と OS が 1 対 1 だった。前の形は split54tp.keymap.bak-osslot-20261201)
  *   番号 (= 下の keymap ノードの並び) を変えたら、split54tp_right.overlay の tp_scroll / tp_drag の layers も直すこと。
  */
 #define BASE     0   // 共通の Base (どの OS のレイヤーも重なっていないとき = 電源を入れてから相手とつながるまで)
@@ -191,6 +205,7 @@
          *     ★ 2026-11-22 (ユーザー指定) L1〜L3 で 3・4 と 9・0 の文字を入れ替え: 3・4 = { } / 9・0 = [ ] (前は逆)。
          *       Ctrl + 3・4 (Mac / iOS の L1 は Cmd も) = BT3 / BT4 は場所を変えない。bt_3 / bt_4 / btm_3 / btm_4 の、そのまま押したときの文字だけを変えた。
          *   CTRLを押しながら    → BLEプロファイル 1〜4 に切替/ペアリング
+         *     ★ 2026-12-01 BT の切り替えは L1 だけ。L2 / L3 + Ctrl + 1〜5 は OS を選ぶ (下の os_1〜os_5、手順 324)。
          * keep-mods は既定の0なので、数字キーを押している間は CTRL を外した報告になる。
          * ただし CTRL を押した時点の「CTRL を押した」という報告は、そのときのホストへもう送られている
          * (2026-11-15 訂正。前は「CTRLはホストへ送出されない」と書いていた)。
@@ -201,8 +216,10 @@
          * https://zmk.dev/docs/features/bluetooth#profiles
          */
         /*
-         * プロファイル切替 = BLEプロファイル選択 + OS用ベースレイヤーへ移動
-         *   1: Mac  / 2: Windows(会社PC) / 3: iOS / 4: Android / 5: Linux (2026-11-15。前は 3: iPad / 4: 予備 (Windows 配列))
+         * プロファイル切替 = BLEプロファイル選択だけ (★ 2026-12-01 手順 324)。
+         *   OS のレイヤーは src/os_layers.c が、その番号で覚えている OS に合わせる (前はここで &to MAC などをしていた)。
+         *   名前も prof1_mac〜prof5_linux → prof1〜prof5 に変えた (番号と OS が 1 対 1 でなくなったため)。
+         *   (2026-11-15〜11-30: 1: Mac / 2: Windows(会社PC) / 3: iOS / 4: Android / 5: Linux。前は 3: iPad / 4: 予備 (Windows 配列))
          *
          * ★ 2026-11-15 切り替える前に、元のホストへ「CTRL を離した」を送る
          *   (ユーザー: Windows でスクロールがズームになり、ほかのマウスでも同じ。Windows の再起動で直る)。
@@ -219,42 +236,55 @@
          *   そのため LCTRL に加えて LGUI / RGUI も離してから切り替える (Cmd も元のホストで押したままに見えないように)。
          *   押していない修飾キーを離しても、ZMK は何も送らない (app/src/hid.c が「押されていない」として報告を作らない)。
          */
-        prof1_mac: prof1_mac {
+        prof1: prof1 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
             wait-ms = <30>;
-            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 0 &to MAC>;
+            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 0>;
         };
-        prof2_win: prof2_win {
+        prof2: prof2 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
             wait-ms = <30>;
-            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 1 &to WIN>;   // 2026-11-15 BASE → WIN
+            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 1>;
         };
-        prof3_ios: prof3_ios {
+        prof3: prof3 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
             wait-ms = <30>;
-            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 2 &to IOS>;
+            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 2>;
         };
-        prof4_android: prof4_android {
+        prof4: prof4 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
             wait-ms = <30>;
-            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 3 &to ANDROID>;   // 2026-11-15 予備 (BASE) → Android
+            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 3>;
         };
-        prof5_linux: prof5_linux {
+        prof5: prof5 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
             wait-ms = <30>;
-            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 4 &to LINUX>;   // 2026-11-15 追加
+            bindings = <&macro_release &kp LCTRL &kp LGUI &kp RGUI>, <&macro_tap &bt BT_SEL 4>;
+        };
+
+        /*
+         * ★ 2026-12-01 OS を選ぶ (手順 324)。&os_sel MAC など = すぐその OS のレイヤーにして、
+         *   今の接続先 (USB で使っていれば USB、そうでなければ選んでいる BT の番号) の OS として覚える。
+         *   src/behaviors/behavior_os_select.c → src/os_layers.c。引数は下の os_layers の並びにあるレイヤーだけ。
+         */
+        os_sel: os_sel {
+            compatible = "zmk,behavior-split54tp-os-select";
+            #binding-cells = <1>;
         };
 
         /*
          * ★ 2026-11-11 ボタン一つでペアリング (ユーザー指定)。設定レイヤーの 左 1〜4 / 右 6〜9 = BT1〜BT4。
          *   ★ 2026-11-15 BT5 (Linux) を追加: 左 5 / 右 0。
-         *   出力を BT にする → その番号を選ぶ → その番号の登録を消す (ペアリング待ちになる) → その OS のレイヤーへ。
-         *   &to で設定レイヤーから出る。OLED は「BTn ⚙」(歯車 = ペアリング待ち)。相手の機器でも古い登録を消してからペアリングする。
+         *   出力を BT にする → その番号を選ぶ → その番号の登録を消す (ペアリング待ちになる) → 設定レイヤーから出る。
+         *   ★ 2026-12-01 OS は決めない (前は最後に &to MAC などでその OS へ移っていた)。OS はその番号で覚えている OS になる
+         *     (src/os_layers.c)。ペアリングしたら、L2 + Ctrl + 1〜5 でその相手の OS を選ぶ (手順 324)。
+         *     設定レイヤーから出るのは &to の代わりに &tog SETTINGS (ペアリングのキーは設定レイヤーにしかない)。
+         *   OLED は「BTn ⚙」(歯車 = ペアリング待ち)。相手の機器でも古い登録を消してからペアリングする。
          *   ⚠ 押すとその番号の登録が消える (ほかの番号と、左右の間の接続は消えない)。
          *   https://zmk.dev/docs/keymaps/behaviors/bluetooth / https://zmk.dev/docs/keymaps/behaviors/outputs
          */
@@ -287,57 +317,97 @@
         pair1: pair1 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
-            bindings = <&out OUT_BLE>, <&bt BT_SEL 0>, <&bt BT_CLR>, <&to MAC>;
+            bindings = <&out OUT_BLE>, <&bt BT_SEL 0>, <&bt BT_CLR>, <&tog SETTINGS>;   // 2026-12-01 &to MAC → &tog SETTINGS (OS は決めない。手順 324)
         };
         pair2: pair2 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
-            bindings = <&out OUT_BLE>, <&bt BT_SEL 1>, <&bt BT_CLR>, <&to WIN>;   // 2026-11-15 BASE → WIN
+            bindings = <&out OUT_BLE>, <&bt BT_SEL 1>, <&bt BT_CLR>, <&tog SETTINGS>;   // 2026-12-01 &to WIN → &tog SETTINGS (手順 324)
         };
         pair3: pair3 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
-            bindings = <&out OUT_BLE>, <&bt BT_SEL 2>, <&bt BT_CLR>, <&to IOS>;
+            bindings = <&out OUT_BLE>, <&bt BT_SEL 2>, <&bt BT_CLR>, <&tog SETTINGS>;   // 2026-12-01 &to IOS → &tog SETTINGS (手順 324)
         };
         pair4: pair4 {
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
-            bindings = <&out OUT_BLE>, <&bt BT_SEL 3>, <&bt BT_CLR>, <&to ANDROID>;   // 2026-11-15 BASE → ANDROID
+            bindings = <&out OUT_BLE>, <&bt BT_SEL 3>, <&bt BT_CLR>, <&tog SETTINGS>;   // 2026-12-01 &to ANDROID → &tog SETTINGS (手順 324)
         };
-        pair5: pair5 {   // 2026-11-15 追加 (BT5 = Linux)
+        pair5: pair5 {   // 2026-11-15 追加
             compatible = "zmk,behavior-macro";
             #binding-cells = <0>;
-            bindings = <&out OUT_BLE>, <&bt BT_SEL 4>, <&bt BT_CLR>, <&to LINUX>;
+            bindings = <&out OUT_BLE>, <&bt BT_SEL 4>, <&bt BT_CLR>, <&tog SETTINGS>;   // 2026-12-01 &to LINUX → &tog SETTINGS (手順 324)
         };
 
         bt_1: bt_1 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp MINUS>, <&prof1_mac>;
+            bindings = <&kp MINUS>, <&prof1>;
             mods = <(MOD_LCTL|MOD_RCTL)>;
         };
         bt_2: bt_2 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp EQUAL>, <&prof2_win>;
+            bindings = <&kp EQUAL>, <&prof2>;
             mods = <(MOD_LCTL|MOD_RCTL)>;
         };
         bt_3: bt_3 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp LBRC>, <&prof3_ios>;
+            bindings = <&kp LBRC>, <&prof3>;
             mods = <(MOD_LCTL|MOD_RCTL)>;
         };
         bt_4: bt_4 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp RBRC>, <&prof4_android>;
+            bindings = <&kp RBRC>, <&prof4>;
             mods = <(MOD_LCTL|MOD_RCTL)>;
         };
         bt_5: bt_5 {   // 2026-11-15 追加。5 の位置 (Ctrl なしは今までどおり \)
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp BSLH>, <&prof5_linux>;
+            bindings = <&kp BSLH>, <&prof5>;
+            mods = <(MOD_LCTL|MOD_RCTL)>;
+        };
+
+        /*
+         * ★ 2026-12-01 OS を選ぶ: L2 / L3 + Ctrl + 1〜5 (ユーザー指定。手順 324)。前は L2 / L3 でも bt_1〜bt_5 (BT の切り替え)。
+         *   1 = Mac / 2 = Win / 3 = iOS / 4 = Android / 5 = Linux。すぐその OS にして、今の接続先の OS として覚える (&os_sel)。
+         *   Ctrl なしは bt_1〜bt_5 と同じ文字 (- = { } \)。BT の切り替えは L1 + Ctrl + 1〜5 だけになった。
+         *   Mac / iOS では Ctrl = 左 Space の長押し (ctl_spc)。Cmd は使わない: L2 / L3 + Cmd + 1〜5 は前から
+         *   Cmd + - = { } \ を送る決まり (2026-11-21、ユーザーが「L1 だけ変える」を選んだ。btm_1〜btm_5 の説明)。
+         *   ホストは変わらないので、prof1〜prof5 のように Ctrl を離した報告は送らない (指で Ctrl を離せばホストにも届く)。
+         *   https://zmk.dev/docs/keymaps/behaviors/mod-morph
+         */
+        os_1: os_1 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp MINUS>, <&os_sel MAC>;
+            mods = <(MOD_LCTL|MOD_RCTL)>;
+        };
+        os_2: os_2 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp EQUAL>, <&os_sel WIN>;
+            mods = <(MOD_LCTL|MOD_RCTL)>;
+        };
+        os_3: os_3 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp LBRC>, <&os_sel IOS>;
+            mods = <(MOD_LCTL|MOD_RCTL)>;
+        };
+        os_4: os_4 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp RBRC>, <&os_sel ANDROID>;
+            mods = <(MOD_LCTL|MOD_RCTL)>;
+        };
+        os_5: os_5 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp BSLH>, <&os_sel LINUX>;
             mods = <(MOD_LCTL|MOD_RCTL)>;
         };
 
@@ -349,37 +419,37 @@
          *   ⚠ Mac / iOS の L1 では Cmd + 1〜5 の位置の文字 (- = { } \) は送れない。L2 / L3 + Cmd + 1〜5 では送る
          *     (ユーザーが「L1 だけ変える」を選んだ)。Windows / Android / Linux は今までどおり (Ctrl だけ)。
          *     ★ 2026-11-22 括弧は L1 でも送れる: Cmd + [ ] = L1 + Cmd + 9・0 / Cmd + { } = L1 + Cmd + Shift + 9・0 (ゴーストなし、計算)。
-         *   切り替えの中身は prof1_mac〜prof5_linux と同じ (LCTRL / LGUI / RGUI を離してから切り替える)。
+         *   切り替えの中身は prof1〜prof5 と同じ (★ 2026-12-01 prof1_mac〜prof5_linux から改名) (LCTRL / LGUI / RGUI を離してから切り替える)。
          *   https://zmk.dev/docs/keymaps/behaviors/mod-morph
          */
         btm_1: btm_1 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp MINUS>, <&prof1_mac>;
+            bindings = <&kp MINUS>, <&prof1>;
             mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
         };
         btm_2: btm_2 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp EQUAL>, <&prof2_win>;
+            bindings = <&kp EQUAL>, <&prof2>;
             mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
         };
         btm_3: btm_3 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp LBRC>, <&prof3_ios>;
+            bindings = <&kp LBRC>, <&prof3>;
             mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
         };
         btm_4: btm_4 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp RBRC>, <&prof4_android>;
+            bindings = <&kp RBRC>, <&prof4>;
             mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
         };
         btm_5: btm_5 {
             compatible = "zmk,behavior-mod-morph";
             #binding-cells = <0>;
-            bindings = <&kp BSLH>, <&prof5_linux>;
+            bindings = <&kp BSLH>, <&prof5>;
             mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
         };
 
@@ -387,6 +457,7 @@
          * ★ 2026-11-01 Mac / iPad の左 Space: 短く押すと Space、約 0.2 秒以上押すと CTRL
          *   Mac / iPad レイヤーは左 CTRL の位置が CMD になり CTRL が無くなるので、ここに置く。
          *   プロファイルの切り替えも、左 Space の長押し + L2 + 1〜4 でできる（L1 は同じ親指なので押せない）。
+         *     ★ 2026-12-01 左 Space の長押し + L2 + 1〜5 は「OS を選ぶ」になった (os_1〜os_5、手順 324)。
          *   ★ 2026-11-21 Mac / iOS では L1 + Cmd (左 CTRL の位置) + 1〜5 でも切り替えられる (上の btm_1〜btm_5)。
          *   左 Space を先に押すこと。L2 を先に押すと L2 + 左 Space = F11 になる。
          *   tap-preferred: 判定は時間だけで決まる。他のキーを一緒に押しても CTRL に早変わりしない。
@@ -579,9 +650,12 @@
     /*
      * ★ 2026-11-15 BT のプロファイル (0 から) ごとの OS のレイヤー。src/os_layers.c が使う。
      *   選んでいる BT の相手とつながったとき (電源を入れた後も)、その OS のレイヤーになっていなければ合わせる。
-     *   ほかの OS のレイヤーだけを外し、L1〜L3・設定レイヤーなどは触らない。出力が USB のときは何もしない。
-     *   並びは prof1_mac〜prof5_linux と合わせる: BT1 Mac / BT2 Windows / BT3 iOS / BT4 Android / BT5 Linux。
-     *   将来、接続先と OS を別に選べるようにするとき (ユーザーの希望) は、ここを入り口にする。
+     *   ほかの OS のレイヤーだけを外し、L1〜L3・設定レイヤーなどは触らない。
+     * ★ 2026-12-01 接続先 (BT の番号 / USB) ごとに OS を覚える (手順 324)。profile-layers は「OS の並び」になった:
+     *   並びの位置 = OS の番号 (0 Mac / 1 Win / 2 iOS / 3 Android / 4 Linux) で、覚えるのはこの番号。
+     *   BT の番号の最初の OS も、この並び (BT1 Mac / BT2 Windows / BT3 iOS / BT4 Android / BT5 Linux)。
+     *   OS を選ぶ (L2 / L3 + Ctrl + 1〜5 = &os_sel) と、今の接続先の OS として覚える。USB も別に覚える。
+     *   ⚠ 並びの順番を変えると、覚えた内容と OLED の名前 (status_screen.c の OS_SHORT_NAMES) がずれる。
      */
     os_layers {
         compatible = "zmk,split54tp-os-layers";
@@ -681,6 +755,7 @@
              *   もとの PgUp の位置 (L1 の T / L2 の Y) は左クリック。もとの PgDn の位置 (L1 の B / L2 の N) は Base と同じ (&trans)。
              *   ゴースト (配線表から計算): L1 + 左 Shift + Q → A (Home) / L2 + 右 Shift + P → ; (End) が立つ。
              *     Shift + PgUp (範囲選択) は、反対側の Shift で押すこと (左右の間ではゴーストは立たない)。
+             *     → 2026-11-23 からは不要。同じ側の Shift でもよい (ファームでゴーストを捨てる。計算)。
              *   前からあるもの: L2 + 右 Shift + U (右クリック。2026-11-11 (2 回目) までは左クリック) → K (↓)、L1 + 左 Shift + R (右クリック) → D (↓)。
              *   L1 / L2 を押している間、押したキーと同じ側のスティックは上下、反対側は左右スクロールになる
              *   (L1 = 左が上下・右が左右、L2 = 右が上下・左が左右。split54tp_right.overlay の tp_scroll / tp_hscroll)。
@@ -700,6 +775,7 @@
              *   ゴースト (配線表から計算): O・P・Q・W は、ほかのどのキーと 2 つ同時に押してもゴーストが立たず、ほかの 2 キーで立つこともない。
              *   左 Alt (A) について: L1 + Alt + ← / ↓ / → / ↑ だけなら立たない。⚠ L1 + Alt + Shift + ← (S) と L1 + Alt + ← + ↓ は
              *   3 の位置 ({。2026-11-22 までは [) が立つ (Mac では Option+Shift+[ で ” が入る)。前からの L1 + Shift + PgUp (Q) → A の位置は、Home ではなく Alt になった。
+             *   → 2026-11-23 からはどれも立たない (ファームでゴーストを捨てる。押す順番を変えて計算で確認)。
              */
             bindings = <
 &set_l         &bt_1          &bt_2          &bt_3          &bt_4          &bt_5            &kp SQT        &kp UNDER      &kp PLUS       &kp LBKT       &kp RBKT       &kp PIPE   // 記号 (L1/L2共通)  ` - = { } \  |  ' _ + [ ] |   ★ 2026-11-04 Esc の位置 = Shift と一緒に押すと設定レイヤーへ (Shift なしは `)。★ 2026-11-15 5 の位置 = Ctrl と一緒に押すと BT5 (Linux)。Ctrl なしは \ のまま
@@ -716,7 +792,7 @@
         raise_layer {
             display-name = "L2";   // OLED の表示 (2026-11-01)
             bindings = <
-&kp GRAVE      &bt_1          &bt_2          &bt_3          &bt_4          &bt_5            &kp SQT        &kp UNDER      &kp PLUS       &kp LBKT       &kp RBKT       &set_r     // 記号 (L1と同一)。★ 2026-11-04 - の位置 = Shift と一緒に押すと設定レイヤーへ (Shift なしは |)。★ 2026-11-15 5 の位置 = Ctrl と一緒に押すと BT5
+&kp GRAVE      &os_1          &os_2          &os_3          &os_4          &os_5            &kp SQT        &kp UNDER      &kp PLUS       &kp LBKT       &kp RBKT       &set_r     // 記号 (L1と同一)。★ 2026-11-04 - の位置 = Shift と一緒に押すと設定レイヤーへ (Shift なしは |)。★ 2026-11-15 5 の位置 = Ctrl と一緒に押すと BT5。★ 2026-12-01 1〜5 の位置 + Ctrl = OS を選ぶ (os_1〜os_5、前は BT の切り替え。手順 324)
 &kp CAPS       &kp DQT        &kp TILDE      &dragclk MCLK  &dragclk RCLK  &dragclk LCLK      &dragclk LCLK  &dragclk RCLK  &kp UP         &trans         &kp PG_UP      &kp DEL   // ★ 2026-11-18 (ユーザー指定) 左: Tab の位置=CapsLock (前は Del。Del は BS の位置に残る) Q=" W=~ (L1 の P / O と左右対称)。(前の記録) 左: Tab の位置=Del (2026-11-15、ユーザー指定。前は Studio解除) E=中クリック R=右クリック T=左クリック (2026-11-11 (2 回目) 左クリックを W から T (F5 の上) へ。W は Base と同じ。L1 の右 Y U I と左右対称) / 右: Y=左クリック (2026-11-11 PgUp から) U=右クリック (2026-11-11 (2 回目) ← の上。O から) I=↑ P=PgUp (2026-11-11 Y から) BS の位置=Del (2026-11-15。前は Studio解除)。O は Base と同じ。Q〜R の出力の切り替え・BT 消去は設定レイヤーへ移した (2026-11-04)
 &trans         &kp F1         &kp F2         &kp F3         &kp F4         &kp F5           &kp HOME       &kp LEFT       &kp DOWN       &kp RIGHT      &kp RALT       &kp PSCRN   // 左: F1-F5 (2026-11-01)  /  右: H=Home J← K↓ L→ ;=右 Alt (2026-11-18、ユーザー指定。前は End。L2 の End はなくなった = L1 の G / L3 の ; にある。ゴースト (計算): L2 + 右 Alt + 矢印 (+ 左 Shift) では立たない) Enter の位置=PrtSc (OS ごとの差分レイヤーで差し替え。2026-11-15)
 &trans         &kp F6         &kp F7         &kp F8         &kp F9         &kp F10          &studio_unlock &trans         &trans         &trans         &kp PG_DN      &trans   // 左: F6-F10 / 右: N=Studio解除 (2026-11-15、ユーザー指定) /=PgDn (2026-11-11 N から End の下へ)。. の書き換え・/ の TP 校正は設定レイヤーへ移した (2026-11-04)
@@ -741,7 +817,7 @@
         layer3_layer {
             display-name = "L3";
             bindings = <
-&kp GRAVE      &bt_1          &bt_2          &bt_3          &bt_4          &bt_5          &kp SQT        &kp UNDER      &kp PLUS       &kp LBKT       &kp RBKT       &set_r   // L2 と同じ
+&kp GRAVE      &os_1          &os_2          &os_3          &os_4          &os_5          &kp SQT        &kp UNDER      &kp PLUS       &kp LBKT       &kp RBKT       &set_r   // L2 と同じ (★ 2026-12-01 1〜5 の位置 + Ctrl = OS を選ぶ。手順 324)
 &kp TAB        &trans         &trans         &dragclk MCLK  &dragclk RCLK  &dragclk LCLK  &dragclk LCLK  &dragclk RCLK  &kp UP         &trans         &kp PG_UP      &kp DEL   // ★ 2026-11-18 (ユーザー指定) Tab の位置=Tab (前は Del)。L2 の Q W の " ~ は入れていない (ユーザー指定は L1 / L2)。ほかは L2 と同じ
 &trans         &trans         &trans         &trans         &trans         &trans         &kp HOME       &kp LEFT       &kp DOWN       &kp RIGHT      &kp END        &kp PSCRN   // 左: F1-F5 を除いた (Base と同じ) / 右: L2 と同じ
 &trans         &trans         &trans         &trans         &trans         &trans         &studio_unlock &trans         &trans         &trans         &kp PG_DN      &trans   // 左: F6-F10 を除いた / 右: L2 と同じ (N=Studio解除)。右 Shift の位置 = L3 を押しているキー
@@ -972,6 +1048,7 @@
          *       ・TP 校正 (Z / /) と感度−・＋ (C V / M ,) は 1 段上へ (同じ指)。TP 復旧は TP のすぐ隣の G / H。
          *       ・感度戻す は S / L。右で設定レイヤーに入るキー (-) を押したまま L を押すと BT1 のペアリングが立つ (配線表から計算) ので、
          *         入った直後に押すことが多そうな TP 復旧ではなく、あまり押さない感度戻すを L にした。入ったら指を全部離してから押すこと。
+         *         → (2026-11-23 からは不要。ファームでゴーストを捨てる)。
          *       ・スクロールの速さを既定に (前は G / H) は TP の行に入らないので C / , へ (ほかのどのキーと同時に押しても、ペアリング・書き換え・BT 消去が立たない場所)。
          *         遅く・速く (親指の Alt / Space) はそのまま。
          *     ゴースト (計算、2 キー同時): TP の行のキーどうしでは何も立たない。危ないもの: 4 + A → 書き換え、A + V → BT1 ペア、S + B → BT2 ペア、
@@ -988,13 +1065,15 @@
          *   ★ 2026-11-15 BT5 (Linux) のペアリング (&pair5) を左 5 / 右 0 に追加。BT3 = iOS (iPad から改名)、BT4 = Android (前は予備)。
          *     ゴースト (配線表から計算、2 キー同時): 5 が立つのは 4 + Q・Esc + S、0 が立つのは ; + M・BS + 右ホイール押し・N + P。
          *       ⚠ 左で入った Esc を押したまま S (感度戻す) を押すと BT5 のペアリングが立つ。入ったら一度すべてのキーから指を離すこと (前からの決まり)。
+         *       → (2026-11-23 からは不要。ファームでゴーストを捨てる)。
          *       5 + D は 4 (BT4 のペアリング) も立つ (前から記録あり)。0 + 6 → P (USB へ)、5 + 1 → Q (USB へ) も立つ (ふだん同時には押さない)。
-         *       Ctrl はゴーストが立たない位置なので、L1〜L3 の Ctrl + 5 (BT5 へ切り替え) にゴーストはない。
+         *       Ctrl はゴーストが立たない位置なので、L1〜L3 の Ctrl + 5 (L1 = BT5 へ切り替え、★ 2026-12-01 から L2 / L3 = Linux を選ぶ) にゴーストはない。
          *   ★ 2026-11-11 左 1〜4 / 右 6〜9 に「ボタン一つでペアリング」(&pair1〜&pair4 = BT1 Mac / BT2 Win / BT3 iPad / BT4 予備) を置いた (ユーザー指定)。
-         *     押すと、出力を BT にし、その番号を選び、その番号の登録を消して、その OS のレイヤーへ移る (設定レイヤーから出る)。
+         *     押すと、出力を BT にし、その番号を選び、その番号の登録を消して、その OS のレイヤーへ移る (設定レイヤーから出る)。★ 2026-12-01 OS へは移らなくなった (その番号で覚えている OS のまま。設定レイヤーからは出る。手順 324)。
          *     右は 6 = BT1 … 9 = BT4 (数字の順。左右対称ではない)。
          *     ゴースト (計算): 入ったキーを押したまま数字を押すと危ない。左 Esc + 3 / 右 - + 8 → 書き換え (+ BT3 のペアリング)。
          *       入ったら一度すべてのキーから指を離してから数字を押すこと。
+         *       → (2026-11-23 からは不要。ファームでゴーストを捨てる)。
          *     2 つ同時に押すとペアリングが立つ組み合わせ: 左 2 + X・3 + V・5 + D・Tab + ホイール・Q + B・E + ホイール・R + X・T + Z・A + V・S + B /
          *       右 6 + K・7 + P・8 + M・9 + .・- + L・Y + /・U + .・I + ホイール・L + N (右は数字の並びが左と対称でないので別に計算)。
          *   Q〜R と P〜U、A〜G と ;〜H、X・C と .・, は、同じ指で同じことができるように左右対称にした (感度の−・＋だけは下の決まりのため対称でない)。

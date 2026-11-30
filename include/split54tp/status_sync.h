@@ -7,6 +7,8 @@
  *
  *   OLEDSYNC_OP_STATE: param1 = 下の表 / param2 = TP 左 % (bit 0〜11)、TP 右 % (bit 12〜23)、
  *     ホイールの速さの段 + 1 (bit 24〜27。1〜9、0 = 不明)。★ 2026-11-15 (前は TP 左 % 下 16 bit / 右 % 上 16 bit)
+ *     今有効な OS の番号 + 1 (bit 28〜30。1〜7、0 = 不明)。★ 2026-12-01 (src/os_layers.c の OS の番号。
+ *     大きい文字を OS の名前にするため。keyboard-project/docs/rev7-修正計画.md 手順 324)
  *     ⚠ 左右で詰め方が違うと左の表示がおかしくなるので、変えたら左右とも書き込む
  *     bit 0〜1  出力先 (enum zmk_transport: 0 = なし、1 = USB、2 = BT)
  *     bit 2     出力先がつながっている

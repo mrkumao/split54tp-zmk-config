@@ -4,6 +4,7 @@
  *   128 x 64 の配置 (y は上から):
  *     y  0〜   1 行目 (Montserrat 12)  左 = BT の番号と接続 / 中 = CAPS (点灯中だけ白抜き) / 右 = 電池 %
  *     y 13〜41 大きく (Montserrat 26)  接続先の名前 (Mac / Win / iOS / Andr / Linux / USB。2026-11-15)。右に今のレイヤー名
+ *                                       ★ 2026-12-01 今の OS の名前 (Mac / Win / iOS / Andr / Linux)。1 行目の USB のときは「USB ✓」
  *     y 44〜54 修飾キー 4 つ (UNSCII 8) Sft / Ctl / Alt / Win (Mac・iOS のレイヤーのときは Opt / Cmd)。押している間だけ白抜き
  *     y 55〜63 TP の感度 (UNSCII 8)     左・右の % と、スクロールの速さの段 (★ 2026-11-11 「L100% R100% S5」)
  *
@@ -14,8 +15,13 @@
  *   ・左 (ペリフェラル) は右から届いた内容を出す。電池 % は左自身のもの。右とつながっていないときは「R ✕」と「----」。
  *     USB の給電中 (⚡) は左右とも出す。条件は ZMK 標準の電池の表示 (widgets/battery_status.c) と同じ
  *     CONFIG_USB_DEVICE_STACK (★ 2026-11-09 修正: 最初は CONFIG_ZMK_USB (右だけ) にしていて、左で ⚡ が出なかった)。
- *   ・接続先の名前は BT のプロファイル番号から決める (キーマップの prof1_mac など: 1 = Mac、2 = Win、3 = iOS、4 = Android、5 = Linux。2026-11-15)。
- *     番号と名前の対応を変えたら PROFILE_NAMES も直すこと。
+ *   ・(2026-11-15〜11-30) 接続先の名前は BT のプロファイル番号から決めていた (1 = Mac、2 = Win、3 = iOS、4 = Android、5 = Linux)。
+ *   ★ 2026-12-01 大きい文字は「今有効な OS のレイヤー」の名前にした (BT の番号と OS を別々に選べるようにしたため。
+ *     keyboard-project/docs/rev7-修正計画.md 手順 324)。右が src/os_layers.c の split54tp_os_current() で OS の番号を調べ、
+ *     左へも送る (OLEDSYNC_OP_STATE の param2 の bit 28〜30)。名前は OS_SHORT_NAMES (並びはキーマップの os_layers の
+ *     profile-layers と同じ: Mac / Win / iOS / Andr / Linux)。USB のときも OS の名前を出す (USB は 1 行目の USB の印で分かる)。
+ *     どの OS のレイヤーも有効でない (電源を入れて相手とつながる前など) ときは、前と同じく「USB」/「BTn」。
+ *     ⚠ 左右で送り方が変わったので、左右とも書き込む (片方だけだと左の大きい文字が出ないか古い形になる)。
  *   ・Opt / Cmd にするかは「Mac」「iOS」という名前のレイヤーが有効かで決める (キーマップの display-name)。
  *   ・Caps Lock はパソコンから届くランプの状態 (右の CONFIG_ZMK_HID_INDICATORS)。選んでいる接続先の分を出す。
  *   ・修飾キーは左右どちらでも同じ枠が光る。
@@ -171,10 +177,16 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #define TP_LINE_CHARS 16      /* TP の行に出せる文字数 (UNSCII 8 は 1 文字 8 ドット × 16 = 128) */
 #define TP_FIX_SHOW_MS 10000 /* TP 復旧の結果を出しておく時間 */
 
-/* BT のプロファイル番号 (0 から) → 大きく出す名前。キーマップの prof1_mac〜prof5_linux と合わせる */
+/* ★ 2026-12-01 OS の番号 (0 から) → 大きく出す名前 (前は BT のプロファイル番号 → 名前の PROFILE_NAMES。手順 324)。
+ *   並びはキーマップの os_layers の profile-layers (MAC WIN IOS ANDROID LINUX) = src/os_layers.c の OS の番号と同じにする */
 /* ★ 2026-11-15 BT5 を使い、iPad → iOS、予備 → Android、BT5 = Linux。"Android" は大きい文字で幅が足りない見込み (字の幅からの見積もりで約 95 ドット。
  *   右のレイヤー名と重なる。実機では未確認) ので "Andr" */
-static const char *const PROFILE_NAMES[] = {"Mac", "Win", "iOS", "Andr", "Linux"};
+static const char *const OS_SHORT_NAMES[] = {"Mac", "Win", "iOS", "Andr", "Linux"};
+
+#if STATUS_CENTRAL && IS_ENABLED(CONFIG_SPLIT54TP_OS_LAYERS)
+#include <split54tp/os_layers.h>
+#define OS_SHOWN 1
+#endif
 
 #if STATUS_CENTRAL
 /* Opt / Cmd の表記にするレイヤーの名前 (キーマップの display-name) */
@@ -217,6 +229,7 @@ struct status_state {
     uint16_t tp_r;
     uint8_t scroll; /* スクロールの速さの段 + 1 (1〜10。0 = 不明)。2026-11-11 */
     uint8_t wheel;  /* ホイールの速さの段 + 1 (1〜9。0 = 不明)。2026-11-15 */
+    uint8_t os;     /* 今有効な OS の番号 + 1 (1〜7。0 = 不明 = どの OS のレイヤーも有効でない)。★ 2026-12-01 */
     char layer_name[OLEDSYNC_LAYER_NAME_LEN + 1];
     /* 自分の */
     uint8_t battery;
@@ -237,7 +250,7 @@ static bool shared_equal(const struct status_state *a, const struct status_state
            a->profile == b->profile && a->ble_connected == b->ble_connected &&
            a->ble_bonded == b->ble_bonded && a->mods == b->mods && a->caps == b->caps &&
            a->mac_style == b->mac_style && a->tp_l == b->tp_l && a->tp_r == b->tp_r &&
-           a->scroll == b->scroll && a->wheel == b->wheel;
+           a->scroll == b->scroll && a->wheel == b->wheel && a->os == b->os;
 }
 
 static bool state_equal(const struct status_state *a, const struct status_state *b) {
@@ -527,6 +540,13 @@ static struct status_state gather_state(const zmk_event_t *eh) {
         snprintf(s.layer_name, sizeof(s.layer_name), "L%u", (unsigned int)layer_index);
     }
     s.mac_style = mac_layer_active();
+#if defined(OS_SHOWN)
+    /* ★ 2026-12-01 今有効な OS (src/os_layers.c)。番号 + 1、無ければ 0 */
+    {
+        const int os = split54tp_os_current();
+        s.os = (os >= 0 && os < (int)ARRAY_SIZE(OS_SHORT_NAMES)) ? (uint8_t)(os + 1) : 0;
+    }
+#endif
 
     s.mods = zmk_hid_get_explicit_mods();
     const struct zmk_keycode_state_changed *kev =
@@ -574,6 +594,7 @@ static struct status_state gather_state(const zmk_event_t *eh) {
         s.tp_r = remote.tp_r;
         s.scroll = remote.scroll;
         s.wheel = remote.wheel;
+        s.os = remote.os;
         memcpy(s.layer_name, remote.layer_name, sizeof(s.layer_name));
     }
     s.remote_valid = remote_valid;
@@ -659,11 +680,18 @@ static void render_connection(const struct status_state *s) {
     }
 #endif
 
+    /* ★ 2026-12-01 大きい文字 = 今有効な OS の名前 (手順 324)。分からなければ前と同じ「USB」/「BTn」 */
+    const char *os_name = (s->os >= 1 && (size_t)s->os <= ARRAY_SIZE(OS_SHORT_NAMES))
+                              ? OS_SHORT_NAMES[s->os - 1]
+                              : NULL;
+
     switch (s->transport) {
     case ZMK_TRANSPORT_USB:
-        snprintf(text, sizeof(text), "%s",
-                 s->transport_connected ? LV_SYMBOL_USB : LV_SYMBOL_USB " " LV_SYMBOL_CLOSE);
-        lv_label_set_text(name_label, "USB");
+        /* ★ 2026-12-01 大きい文字が OS の名前になったので、1 行目を「USB ✓」(つながっていなければ「USB ✕」) にした。
+         *   前は USB の印だけ (大きい文字が「USB」だった) */
+        snprintf(text, sizeof(text), "USB %s",
+                 s->transport_connected ? LV_SYMBOL_OK : LV_SYMBOL_CLOSE);
+        lv_label_set_text(name_label, os_name != NULL ? os_name : "USB");
         break;
 
     case ZMK_TRANSPORT_BLE: {
@@ -671,8 +699,8 @@ static void render_connection(const struct status_state *s) {
                            : s->ble_connected ? LV_SYMBOL_OK
                                               : LV_SYMBOL_CLOSE;
         snprintf(text, sizeof(text), "BT%d %s", s->profile + 1, mark);
-        if (s->profile < ARRAY_SIZE(PROFILE_NAMES)) {
-            lv_label_set_text(name_label, PROFILE_NAMES[s->profile]);
+        if (os_name != NULL) {
+            lv_label_set_text(name_label, os_name);
         } else {
             lv_label_set_text_fmt(name_label, "BT%d", s->profile + 1);
         }
@@ -866,8 +894,9 @@ static bool sync_send_state(const struct status_state *s) {
                   ((uint32_t)s->mods << 8) | ((uint32_t)s->caps << 16) |
                   ((uint32_t)s->mac_style << 17) | ((uint32_t)(s->scroll & 0xF) << 18);
     /* ★ 2026-11-15 ホイールの段を足すため、TP の % を 12 bit ずつにした (いちばん大きい 300% も 4095 に収まる) */
+    /* ★ 2026-12-01 bit 28〜30 = OS の番号 + 1 (0 = 不明。手順 324) */
     uint32_t p2 = ((uint32_t)s->tp_l & 0xFFF) | (((uint32_t)s->tp_r & 0xFFF) << 12) |
-                  (((uint32_t)s->wheel & 0xF) << 24);
+                  (((uint32_t)s->wheel & 0xF) << 24) | (((uint32_t)s->os & 0x7) << 28);
 
     return sync_send(p1, p2);
 }
@@ -1002,6 +1031,7 @@ void split54tp_status_apply_remote(uint32_t param1, uint32_t param2) {
         remote.tp_l = param2 & 0xFFF;
         remote.tp_r = (param2 >> 12) & 0xFFF;
         remote.wheel = (param2 >> 24) & 0xF;
+        remote.os = (param2 >> 28) & 0x7; /* ★ 2026-12-01 (前の右から届くと 0 = 不明 →「BTn」/「USB」) */
         remote_valid = true;
         break;
 

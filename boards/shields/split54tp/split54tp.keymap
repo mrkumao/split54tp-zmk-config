@@ -377,6 +377,7 @@
          *   Ctrl なしは bt_1〜bt_5 と同じ文字 (- = { } \)。BT の切り替えは L1 + Ctrl + 1〜5 だけになった。
          *   Mac / iOS では Ctrl = 左 Space の長押し (ctl_spc)。Cmd は使わない: L2 / L3 + Cmd + 1〜5 は前から
          *   Cmd + - = { } \ を送る決まり (2026-11-21、ユーザーが「L1 だけ変える」を選んだ。btm_1〜btm_5 の説明)。
+         *   → ★ 2026-12-01 (同じ日の後で) Mac / iOS の L3 だけは Cmd でも OS を選ぶ (下の osm_1〜osm_5、手順 330)。L2 + Cmd は今までどおり文字。
          *   ホストは変わらないので、prof1〜prof5 のように Ctrl を離した報告は送らない (指で Ctrl を離せばホストにも届く)。
          *   https://zmk.dev/docs/keymaps/behaviors/mod-morph
          */
@@ -412,12 +413,54 @@
         };
 
         /*
+         * ★ 2026-12-01 Mac / iOS の L3 だけ: Ctrl でも Cmd でも OS を選ぶ (ユーザー指定。手順 330)。
+         *   ユーザー: 「切り替えの操作は共通にしたい。Mac / iOS でも Cmd を使いたい。L2 ではなく L3 + Cmd + 1〜5 で」。
+         *   → どの OS でも「A の左のキー (Win などは Ctrl、Mac / iOS は Cmd) + L1 + 1〜5 = BT」「同じキー + L3 + 1〜5 = OS」になる。
+         *   置くのは mac_l3_layer / ios_l3_layer の 1〜5 の位置だけ (L3 の os_1〜os_5 の上に重なる)。btm_1〜btm_5 (L1) と同じ作り。
+         *   ⚠ Mac / iOS の L3 では Cmd + 1〜5 の位置の文字 (- = { } \) は送れない。L2 + Cmd + 1〜5 では今までどおり送る
+         *     (Cmd + - / Cmd + = の拡大・縮小などは L2 で)。L2 + Ctrl (左 Space の長押し) + 1〜5 の OS 選択もそのまま。
+         *   左手で押すのは A の左 (RC(3,0)) と数字の 2 つだけ (L3 は右手) なので、Windows の L3 + Ctrl + 1〜5 と同じ組み合わせ。
+         *   https://zmk.dev/docs/keymaps/behaviors/mod-morph
+         */
+        osm_1: osm_1 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp MINUS>, <&os_sel MAC>;
+            mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
+        };
+        osm_2: osm_2 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp EQUAL>, <&os_sel WIN>;
+            mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
+        };
+        osm_3: osm_3 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp LBRC>, <&os_sel IOS>;
+            mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
+        };
+        osm_4: osm_4 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp RBRC>, <&os_sel ANDROID>;
+            mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
+        };
+        osm_5: osm_5 {
+            compatible = "zmk,behavior-mod-morph";
+            #binding-cells = <0>;
+            bindings = <&kp BSLH>, <&os_sel LINUX>;
+            mods = <(MOD_LCTL|MOD_RCTL|MOD_LGUI|MOD_RGUI)>;
+        };
+
+        /*
          * ★ 2026-11-21 Mac / iOS の L1 だけ: Ctrl でも Cmd でも BT を切り替える (ユーザー指定)。
          *   ユーザー: Mac / iOS から他の OS へ切り替えるとき、Ctrl は左 Space の長押しなので L1 と一緒に押すのが手間。
          *   Mac / iOS では左 CTRL の位置が Cmd (LGUI) なので、L1 + Cmd + 1〜5 で切り替えられるようにした。
          *   置くのは mac_l1_layer / ios_l1_layer の 1〜5 の位置だけ (L1 の bt_1〜bt_5 の上に重なる)。
          *   ⚠ Mac / iOS の L1 では Cmd + 1〜5 の位置の文字 (- = { } \) は送れない。L2 / L3 + Cmd + 1〜5 では送る
          *     (ユーザーが「L1 だけ変える」を選んだ)。Windows / Android / Linux は今までどおり (Ctrl だけ)。
+         *     ★ 2026-12-01 L3 + Cmd + 1〜5 は OS を選ぶキーになった (osm_1〜osm_5、手順 330)。文字を送るのは L2 + Cmd + 1〜5。
          *     ★ 2026-11-22 括弧は L1 でも送れる: Cmd + [ ] = L1 + Cmd + 9・0 / Cmd + { } = L1 + Cmd + Shift + 9・0 (ゴーストなし、計算)。
          *   切り替えの中身は prof1〜prof5 と同じ (★ 2026-12-01 prof1_mac〜prof5_linux から改名) (LCTRL / LGUI / RGUI を離してから切り替える)。
          *   https://zmk.dev/docs/keymaps/behaviors/mod-morph
@@ -902,7 +945,7 @@
         mac_l3_layer {
             display-name = "Mac L3";
             bindings = <
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
+&trans         &osm_1         &osm_2         &osm_3         &osm_4         &osm_5         &trans         &trans         &trans         &trans         &trans         &trans   // ★ 2026-12-01 1〜5 = Ctrl / Cmd + で OS を選ぶ (osm_1〜osm_5)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N5))   // Enter の位置 = PrtSc → Mac: Cmd+Shift+5 (撮り方を選ぶ画面)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
@@ -938,7 +981,7 @@
         ios_l3_layer {
             display-name = "iOS L3";
             bindings = <
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
+&trans         &osm_1         &osm_2         &osm_3         &osm_4         &osm_5         &trans         &trans         &trans         &trans         &trans         &trans   // ★ 2026-12-01 1〜5 = Ctrl / Cmd + で OS を選ぶ (osm_1〜osm_5)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N4))   // Enter の位置 = PrtSc → iOS: Cmd+Shift+4 (撮ってすぐ書き込み)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans

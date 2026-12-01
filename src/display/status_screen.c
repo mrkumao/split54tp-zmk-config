@@ -767,10 +767,14 @@ static void render(const struct status_state *s) {
 
     bool all = !rendered_once;
 
+    /* ★ 2026-12-01 s->os も見る (手順 329)。大きい文字 (OS の名前) は render_connection が書くが、ここに os が無かったので、
+     *   OS だけを変えたとき (L2 + Ctrl + 1〜5) は 1 分ごとの書き直し (FULL_REDRAW_MS) まで前の名前のままだった
+     *   (実機: 右が「Mac」のまま、左は「iOS」。しばらくして両方「iOS」)。 */
     if (all || s->transport != shown.transport ||
         s->transport_connected != shown.transport_connected || s->profile != shown.profile ||
         s->ble_connected != shown.ble_connected || s->ble_bonded != shown.ble_bonded ||
-        s->link_connected != shown.link_connected || s->remote_valid != shown.remote_valid) {
+        s->link_connected != shown.link_connected || s->remote_valid != shown.remote_valid ||
+        s->os != shown.os) {
         render_connection(s);
     }
 

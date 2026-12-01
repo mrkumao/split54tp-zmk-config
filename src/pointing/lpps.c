@@ -102,6 +102,14 @@
  *        r = 読めて離していた (引く量以下) / p = 読めて押していた / f = 読み取りが失敗した / s = PM の suspend
  *        (h = 成功した読み直しの直後は lpps_rescue.c が決める。見回りの H の読み直しの成功は split54tp_lpps_note_reread で知らせる)
  *      数え方と表示は src/pointing/lpps_rescue.c と src/display/status_screen.c。
+ *
+ * ★ 2026-12-01 変えた所 (手順 327)
+ *  13. 見回りの H で読み直すかを CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD で選べるようにした (y = 10 と同じ / n = 止まりを数えるだけ)。
+ *      実機 (手順 325): 1 秒以上の止まり 4 回 (終わり方は p 2・r 2) のどれも、読み直しの直後 (h) には戻らず、
+ *      数秒〜9 秒たって LPPS が自分で合図を出し直して終わった。止まっている最中に TP 復旧で読み直しても (成功)、直後には戻らなかった。
+ *      High のときの読み直しは、失敗すると 1 回で最大約 1 秒 I2C と system work queue を止める (手順 319 の T999)。
+ *      読み直しが止まりを長くしているかを比べるため、config/split54tp.conf で n にした。L (合図の取りこぼし) の見回り、
+ *      止まりの数え方、2 秒の読み直し (lpps_rescue.c)、TP 復旧は変えていない。
  */
 
 #include <stdint.h>
@@ -353,6 +361,8 @@ static void lpps_watch_work_handler(struct k_work *work) {
 #endif
                 }
 
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD)
+                /* ★ 2026-12-01 (手順 327) n なら、ここから下の読み直しをしない (止まりを数えるだけ。変えた所 13) */
                 uint8_t vals[3] = {0};
                 uint8_t close_buf[1];
                 const int64_t t0 = k_uptime_get();
@@ -370,6 +380,9 @@ static void lpps_watch_work_handler(struct k_work *work) {
                 split54tp_lpps_watch_high(r1 < 0 || r2 < 0, (r1 == 0) ? (int8_t)vals[0] : 0,
                                           (r1 == 0) ? (int8_t)vals[1] : 0, (uint32_t)(t1 - t0));
 #endif
+#else
+                ARG_UNUSED(cfg); /* cfg (I2C) を使うのは、上の読み直しだけ */
+#endif /* CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD */
             }
         }
     }

@@ -86,6 +86,15 @@ config SPLIT54TP_LPPS_WATCH_REREAD_MS
     range 50 10000
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-01 見回りの H で、実際に読み直すか (y = 前と同じ)。n = 読み直さず、止まりを数えるだけ。
+#   実機 (手順 319・321・325): 1 秒以上の止まり 4 回のどれも、読み直し (見回り・2 秒・TP 復旧) の直後には戻らなかった。
+#   High のときの読み直しは、失敗すると 1 回で最大約 1 秒 I2C と system work queue を止める。読み直しが止まりを長くしているかを
+#   比べるため、config/split54tp.conf で n にする (手順 327)。2 秒の読み直し (lpps_rescue.c) と TP 復旧は、これとは別で残る。
+config SPLIT54TP_LPPS_WATCH_HIGH_REREAD
+    bool "LPPS: while watching, read again when MOTION stays high (n = only count the stall)"
+    default y
+    depends on SPLIT54TP_LPPS
+
 # 押した側の LPPS を校正する (左右どちらのビルドにも要る)
 # ★ 2026-11-14 depends on を LPPS → SPLIT54TP_LPPS に
 config SPLIT54TP_TP_CALIB_LOCAL

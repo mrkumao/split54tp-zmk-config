@@ -176,6 +176,12 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #endif
 #define TP_LINE_CHARS 16      /* TP の行に出せる文字数 (UNSCII 8 は 1 文字 8 ドット × 16 = 128) */
 #define TP_FIX_SHOW_MS 10000 /* TP 復旧の結果を出しておく時間 */
+/* ★ 2026-12-01 (手順 327) 見回りはあるが、H で読み直さない版 (config/split54tp.conf) → TP 復旧の表示の X を「X-」にする */
+#if defined(CONFIG_SPLIT54TP_LPPS_WATCH_MS) && !IS_ENABLED(CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD)
+#define TP_X_NO_REREAD 1
+#else
+#define TP_X_NO_REREAD 0
+#endif
 
 /* ★ 2026-12-01 OS の番号 (0 から) → 大きく出す名前 (前は BT のプロファイル番号 → 名前の PROFILE_NAMES。手順 324)。
  *   並びはキーマップの os_layers の profile-layers (MAC WIN IOS ANDROID LINUX) = src/os_layers.c の OS の番号と同じにする */
@@ -431,7 +437,7 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
     /*
      * 2 行目の例 "K5 U4 r3p1h1 X127":
      *   K = 1 秒以上の止まり (閉じたもの) の数 / U = そのうち止まる直前の値 P が 100 以上だった数 /
-     *   r・p・h (と、あれば f・s) = K の終わり方の内訳 / X = 見回りの読み直しで読めた値の大きさの最大 (入れば)。
+     *   r・p・h (と、あれば f・s) = K の終わり方の内訳 / X = 見回りの読み直しで読めた値の大きさの最大 (入れば。読み直さない版は「X-」、手順 327)。
      *   16 文字に入らなければ X、U の順に省く。
      */
     char text2[40];
@@ -439,6 +445,14 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
     unsigned int k = MIN(w->long_stalls, 99U);
     unsigned int u = MIN(w->long_hard, 99U);
     unsigned int xv = MIN(w->value_max, 999U);
+    /* ★ 2026-12-01 (手順 327) 見回りの H の読み直しを止めた版 (CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD=n) は、
+     *   読み直さないので X は無い → 「X-」を出す (書き込んだ版の見分けにも使う) */
+    char xstr[8];
+    if (TP_X_NO_REREAD) {
+        snprintf(xstr, sizeof(xstr), "-");
+    } else {
+        snprintf(xstr, sizeof(xstr), "%u", xv);
+    }
     int len = snprintf(ends, sizeof(ends), "r%up%uh%u", (unsigned int)MIN(w->long_end_r, 99U),
                        (unsigned int)MIN(w->long_end_p, 99U), (unsigned int)MIN(w->long_end_h, 99U));
     if (w->long_end_f > 0 && len > 0 && len < (int)sizeof(ends)) {
@@ -447,7 +461,7 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
     if (w->long_end_s > 0 && len > 0 && len < (int)sizeof(ends)) {
         snprintf(ends + len, sizeof(ends) - len, "s%u", (unsigned int)MIN(w->long_end_s, 99U));
     }
-    if (snprintf(text2, sizeof(text2), "K%u U%u %s X%u", k, u, ends, xv) > TP_LINE_CHARS &&
+    if (snprintf(text2, sizeof(text2), "K%u U%u %s X%s", k, u, ends, xstr) > TP_LINE_CHARS &&
         snprintf(text2, sizeof(text2), "K%u U%u %s", k, u, ends) > TP_LINE_CHARS &&
         snprintf(text2, sizeof(text2), "K%u %s", k, ends) > TP_LINE_CHARS) {
         snprintf(text2, sizeof(text2), "K%u U%u", k, u);

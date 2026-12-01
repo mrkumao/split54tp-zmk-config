@@ -520,6 +520,27 @@
         };
 
         /*
+         * ★ 2026-12-02 iOS の左右の Opt: ほかのキーを押さずに離すと 英数 / かな、ほかのキーと一緒なら Opt
+         *   (ユーザー指示「iOS プロファイルのときは、日本語入力 ON は右 Opt、OFF は左 Opt に」。keyboard-project/docs/rev7-修正計画.md 手順 331)
+         *   Mac は Karabiner-Elements の「オプションキーを単体で押したときに、英数・かなキーを送信する」が同じことをしている
+         *   (左 = japanese_eisuu = LANG2、右 = japanese_kana = LANG1)。iPhone / iPad にはそれがないので、キーボード側で送る。
+         *   hold-preferred: ほかのキーを押した時点ですぐ Opt (Opt + 文字が遅れない)。何も押さずに 0.2 秒たつと Opt。
+         *   retro-tap: 0.2 秒より長く押していても、ほかのキーを押さずに離せば 英数 / かな を送る (Karabiner の to_if_alone に近づける)。
+         *   LANG1 / LANG2 は HID のキーボードの表 (0x90 / 0x91) で、今の記述子 (HKRO) の範囲内 → つなぎ直しは要らない見込み。
+         *   ⚠ iOS がこのキーボードの 英数 / かな を受け付けるかは未確認 (iPadOS は Apple 以外のキーボードを US 配列として扱う)。
+         *   https://zmk.dev/docs/keymaps/behaviors/hold-tap
+         *   https://zmk.dev/docs/keymaps/list-of-keycodes
+         */
+        opt_ime: opt_ime {
+            compatible = "zmk,behavior-hold-tap";
+            #binding-cells = <2>;
+            flavor = "hold-preferred";
+            tapping-term-ms = <200>;
+            retro-tap;
+            bindings = <&kp>, <&kp>;
+        };
+
+        /*
          * ホイール回転 → マウススクロール
          *
          * ⚠ 2026-09-03 実機で判明: bindings に &msc を直接書くと「全く動かない」。
@@ -755,12 +776,13 @@
         ios_layer {
             display-name = "iOS";   // ★ 2026-11-15 iPad → iOS に改名 (ユーザー指定)。src/display/status_screen.c の MAC_LAYER_NAMES と合わせる
             /* iPadOSもCMD系。中身はMacと同じだが、将来分けられるよう別レイヤーにしてある */
+            /* ★ 2026-12-02 外側の親指 (Opt) だけ Mac と違う: 単体で押すと 左 = 英数 / 右 = かな (上の opt_ime、手順 331) */
             bindings = <
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // num
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // upper
             &kp LGUI  &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // home : 左CTRLの位置 → CMD(GUI)
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // lower
-            &trans    &ctl_spc LCTRL SPACE    &trans    &trans    &trans    &trans      // thumb: 外側は LALT(=Opt) のまま透過。左Space の長押し = CTRL
+            &opt_ime LALT LANG2    &ctl_spc LCTRL SPACE    &trans    &trans    &trans    &opt_ime RALT LANG1      // thumb: 外側 = 単体で 英数 / かな、ほかのキーと一緒なら Opt。左Space の長押し = CTRL
             &trans    &trans      // ホイールのプッシュ
             >;
             sensor-bindings = <&enc_scroll &enc_scroll>;

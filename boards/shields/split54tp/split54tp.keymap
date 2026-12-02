@@ -667,6 +667,7 @@
          * ★ 2026-11-15 エンコーダ (ホイール) のスクロールの速さ (左右共通。ユーザー: 設定レイヤーで変えたい、今の値を OLED に出したい)
          *   段は split54tp.dtsi の enc_scroll_speed (1 ノッチあたり 1/5〜4 目盛り、9 段、既定 1 = 今まで)。
          *   設定レイヤーでホイールを回すと 1 段ずつ変わる (&enc_spd)。ホイールの押し込み = 既定に戻す。
+         *   ★ 2026-12-02 設定レイヤーの並べ替え (ユーザー): 既定に戻す = W / O、速く = E / I、遅く = R / U。ホイールの押し込みは BT 消去になった。
          *   向き: 下へスクロールする向き = 速く。OLED の下の行の W の数字が段。
          *   (2026-12-01 までは L1 の音量を上げる向きと同じだった。12-01 に L1 の音量の向きだけ入れ替えたので、今は音量を下げる向きと同じ)
          *   ホイールの回転はキーの配線を通らないので、回してもゴーストは立たない。
@@ -1108,8 +1109,15 @@
          *     ★ 2026-11-15 右 Shift の位置は L3 になった。右手だけなら L2 + L3 (右 Shift の位置) + - (setent_layer)、または L2 + 左 Shift + -。
          *   出る: L1 / L2 / 左 Ctrl / Enter (&tog SETTINGS)。入ったままになるので、終わったら必ず出る。
          *   ほかのキーは &none。文字が打てなければ設定レイヤーにいる (OLED は "Set")。
-         *   ★ 2026-11-15 ホイール (左右とも): 回す = ホイールのスクロールの速さを 1 段ずつ (下へスクロールする向き = 速く)、押し込み = 既定に戻す (&enc_spd / &tps_w)。OLED の下の行の W の数字が段。
+         *   ★ 2026-11-15 ホイール (左右とも): 回す = ホイールのスクロールの速さを 1 段ずつ (下へスクロールする向き = 速く)、押し込み = 既定に戻す (&enc_spd / &tps_w)。OLED の下の行の W の数字が段。★ 2026-12-02 から押し込み = BT 消去、既定に戻すは W / O。
          *   片側だけでも使えるよう、左右に同じものを置いた (左のキー = 左に効く / 右のキー = 右に効く)。
+         *   ★ 2026-12-02 ユーザーがキーマップツールで並べ替えた (keyboard-project/docs/rev7-修正計画.md 手順 332・333。実機に送って試したもの)。今の並び:
+         *     左: Q=USB へ W=ホイールの速さを既定に E=ホイールを速く R=ホイールを遅く T=BT へ / A=TP 校正 S=感度を既定に戻す D=感度を上げる F=感度を下げる G=TP 復旧 /
+         *         X=スクロールを既定に C=スクロールを速く V=スクロールを遅く B=USB と BT の切り替え / 親指 Alt=書き換え Space=なし / ホイールのプッシュ=BT 消去
+         *     右: P=USB へ O=ホイールの速さを既定に I=ホイールを速く U=ホイールを遅く Y=BT へ / ;=TP 校正 L=感度を既定に戻す K=感度を上げる J=感度を下げる H=TP 復旧 /
+         *         .=スクロールを既定に ,=スクロールを速く M=スクロールを遅く N=USB と BT の切り替え / 親指 Alt=書き換え Space=なし / ホイールのプッシュ=BT 消去
+         *     ⚠ ホイールのプッシュは BT 消去 (選んでいる BT 番号の登録を消す)。ホイールの速さを既定に戻すのは W / O。
+         *   (以下 3 行は 2026-12-01 までの並び)
          *     左: Q=USB へ W=BT へ E=USB と BT の切り替え R=BT 消去 / A=TP 校正 S=感度を既定に戻す D=感度を下げる F=感度を上げる G=TP 復旧 / X=書き換え C=スクロールを既定に
          *     右: P=USB へ O=BT へ I=USB と BT の切り替え U=BT 消去 / ;=TP 校正 L=感度を既定に戻す J=感度を下げる K=感度を上げる H=TP 復旧 / .=書き換え ,=スクロールを既定に
          *   ★ 2026-11-11 (3 回目、ユーザー指定「設定レイヤーの TP 関連は左右とも TP がある行に全て移す」):
@@ -1146,7 +1154,7 @@
          *     2 つ同時に押すとペアリングが立つ組み合わせ: 左 2 + X・3 + V・5 + D・Tab + ホイール・Q + B・E + ホイール・R + X・T + Z・A + V・S + B /
          *       右 6 + K・7 + P・8 + M・9 + .・- + L・Y + /・U + .・I + ホイール・L + N (右は数字の並びが左と対称でないので別に計算)。
          *   Q〜R と P〜U、A〜G と ;〜H、X・C と .・, は、同じ指で同じことができるように左右対称にした (感度の−・＋だけは下の決まりのため対称でない)。
-         *   感度は左右とも「左のキー = 下げる / 右のキー = 上げる」(ユーザー指定)。
+         *   感度は左右とも「左のキー = 下げる / 右のキー = 上げる」(ユーザー指定)。★ 2026-12-02 から左は D = 上げる / F = 下げる (ユーザーがツールで入れ替え)。
          *   BT 消去は選択中の接続先 1 台分だけ (左右の間の接続は消えない)。https://zmk.dev/docs/keymaps/behaviors/bluetooth
          *   書き換え (&bootloader) と TP 校正 (&tpcalib) は押した側の半身に効く。
          *   TP 校正は、押したあと次にスティックが値を送ったときに行われる。そのときスティックに触らないこと。
@@ -1159,11 +1167,11 @@
             display-name = "Set";
             bindings = <
 &none          &pair1         &pair2         &pair3         &pair4         &pair5           &pair1         &pair2         &pair3         &pair4         &pair5         &none   // 左 1〜5 / 右 6〜0 = BT1〜BT5 をペアリング (2026-11-11。BT5 = 左 5 / 右 0 は 2026-11-15)
-&none          &out OUT_USB   &out OUT_BLE   &out OUT_TOG   &bt BT_CLR     &none            &none          &bt BT_CLR     &out OUT_TOG   &out OUT_BLE   &out OUT_USB   &none
-&tog SETTINGS  &tpcalib       &tps_l TPS_DEF &tps_l TPS_DN  &tps_l TPS_UP  &tpfix           &tpfix         &tps_r TPS_DN  &tps_r TPS_UP  &tps_r TPS_DEF &tpcalib       &tog SETTINGS   // ★ 2026-11-11 (2 回目) TP の行: 左 A=TP 校正 S=感度戻す D=感度− F=感度＋ G=TP 復旧 / 右 H=TP 復旧 J=感度− K=感度＋ L=感度戻す ;=TP 校正。左 Ctrl / Enter の位置 = 設定レイヤーから出る
-&none          &none          &bootloader    &tps_s TPS_DEF &none          &none            &none          &none          &tps_s TPS_DEF &bootloader    &none          &none   // X / . = 書き換え / C / , = スクロールの速さを既定に (2026-11-11 (2 回目) G・H から)
-                                             &tps_s TPS_DN  &tps_s TPS_UP  &tog SETTINGS    &tog SETTINGS  &tps_s TPS_DN  &tps_s TPS_UP   // L1 / L2 の位置 = 設定レイヤーから出る / 左右とも Alt と Space の位置 = スクロールを遅く・速く (2026-11-11)
-&tps_w TPS_DEF                                                                                        &tps_w TPS_DEF   // ホイールのプッシュ = ホイールの速さを既定に (2026-11-15。前は &none)
+&none          &out OUT_USB   &tps_w TPS_DEF &tps_w TPS_UP  &tps_w TPS_DN  &out OUT_BLE     &out OUT_BLE   &tps_w TPS_DN  &tps_w TPS_UP  &tps_w TPS_DEF &out OUT_USB   &none   // ★ 2026-12-02 ユーザーがキーマップツールで並べ替え (手順 333): 左 Q=USB へ W=ホイールの速さを既定に E=ホイールを速く R=ホイールを遅く T=BT へ / 右 Y=BT へ U=ホイールを遅く I=ホイールを速く O=ホイールの速さを既定に P=USB へ
+&tog SETTINGS  &tpcalib       &tps_l TPS_DEF &tps_l TPS_UP  &tps_l TPS_DN  &tpfix           &tpfix         &tps_r TPS_DN  &tps_r TPS_UP  &tps_r TPS_DEF &tpcalib       &tog SETTINGS   // ★ 2026-11-11 (2 回目) TP の行。★ 2026-12-02 左の D・F を入れ替え (ユーザー): 左 A=TP 校正 S=感度戻す D=感度＋ F=感度− G=TP 復旧 / 右 H=TP 復旧 J=感度− K=感度＋ L=感度戻す ;=TP 校正。左 Ctrl / Enter の位置 = 設定レイヤーから出る
+&none          &none          &tps_s TPS_DEF &tps_s TPS_UP  &tps_s TPS_DN  &out OUT_TOG     &out OUT_TOG   &tps_s TPS_DN  &tps_s TPS_UP  &tps_s TPS_DEF &none          &none   // ★ 2026-12-02 (ユーザー): 左 X=スクロールの速さを既定に C=速く V=遅く B=USB と BT の切り替え / 右 N=USB と BT の切り替え M=遅く ,=速く .=既定に (前は X / . = 書き換え、C / , = スクロールを既定に)
+                                             &bootloader    &none          &tog SETTINGS    &tog SETTINGS  &none          &bootloader   // ★ 2026-12-02 (ユーザー): 左右とも Alt の位置 = 書き換え・Space の位置 = なし / L1 / L2 の位置 = 設定レイヤーから出る (前は Alt と Space = スクロールを遅く・速く)
+&bt BT_CLR                                                                                            &bt BT_CLR   // ★ 2026-12-02 (ユーザー) ホイールのプッシュ = BT 消去 (選んでいる BT 番号の登録を消す。前は ホイールの速さを既定に)
             >;
             /* ★ 2026-11-15 設定レイヤーではホイールを回すとホイールの速さが変わる (&enc_spd。前は下のレイヤーと同じ = スクロール) */
             sensor-bindings = <&enc_spd &enc_spd>;

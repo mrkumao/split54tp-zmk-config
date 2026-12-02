@@ -36,6 +36,9 @@ split54tp: 取り込んだ LPPS のドライバ (src/pointing/lpps.c) のライ�
      (止まりを閉じるのを、読み取りの前から、読んだ結果を見たあとへ移した。動きは 10 と同じ)
  13. (2026-12-01) 10 の見回りの H で読み直すかを、設定 (CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD) で選べるようにした
      (y = 10 と同じ / n = 読み直さず、止まりを数えるだけ。config/split54tp.conf で n にして比べる)
+ 14. (2026-12-02) ドライバの作業 (読み取り・割り込みの入れ直し・見回り) を、system work queue ではなく LPPS 専用の work queue
+     (src/pointing/lpps_wq.c) で行う。そのため PM の suspend では、印を立てて新しい作業と割り込みを止め、動いている作業が
+     終わるのを待ってから切る (CONFIG_SPLIT54TP_LPPS_OWN_WORK_QUEUE=n で前と同じ)
 
 ---------------------------------------------------------------- 取り込み元の LICENSE (そのまま)
 MIT License

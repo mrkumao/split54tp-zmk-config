@@ -110,6 +110,16 @@
  *      High のときの読み直しは、失敗すると 1 回で最大約 1 秒 I2C と system work queue を止める (手順 319 の T999)。
  *      読み直しが止まりを長くしているかを比べるため、config/split54tp.conf で n にした。L (合図の取りこぼし) の見回り、
  *      止まりの数え方、2 秒の読み直し (lpps_rescue.c)、TP 復旧は変えていない。
+ *      (2026-12-02 手順 335・336: n では止まりの多くが 1 秒以上に延びたので、y に戻した)
+ *
+ * ★ 2026-12-02 変えた所 (手順 337、根本対策 B)
+ *  14. ドライバの作業 (motion_work・irq_reenable_work・watch_work) を、system work queue ではなく LPPS 専用の列
+ *      (src/pointing/lpps_wq.c、split54tp_lpps_work_q()) に出す。LPPS が SCL を押さえると I2C は 1 回の読み取りで最大約 1 秒待ち
+ *      (手順 319)、そのあいだ同じ system work queue のキーの読み取りが止まって、キーがくり返された見込み (手順 307・337)。
+ *      列が別のスレッドになったので、PM の suspend (ZMK の眠り。system work queue で呼ばれる) と同時に動くことがある。
+ *      そこで suspend は、先に印 (suspended) を立てて新しく始まる作業を止め (どの作業も最初に見て、何もせずに戻る。割り込みも入れない)、
+ *      動いている作業が終わるのを待ってから (k_work_cancel_sync)、割り込みと線を切る。resume で印を下ろす。
+ *      読み取りの中身・見回り・止まりの数え方は変えていない。CONFIG_SPLIT54TP_LPPS_OWN_WORK_QUEUE=n で前と同じ列に戻る。
  */
 
 #include <stdint.h>
@@ -127,8 +137,12 @@
 #include <zephyr/sys/atomic.h>
 
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 */
+#include <split54tp/lpps_wq.h>  /* ★ 2026-12-02 (手順 337) */
 
 LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
+
+/* ★ 2026-12-02 (手順 337、変えた所 14) ドライバの作業を出す列 (LPPS 専用。n なら system work queue) */
+#define LPPS_WQ split54tp_lpps_work_q()
 
 #define DT_DRV_COMPAT lpps
 
@@ -166,8 +180,11 @@ struct lpps_data {
     int64_t wait_start_ms;
     /* ★ 2026-11-27 (手順 293) 割り込み (Low のレベル) を入れて合図を待っている = 1。割り込みの中でも下ろすので atomic */
     atomic_t armed;
+    /* ★ 2026-12-02 (手順 337) PM の suspend の途中・あと = 1。立っていれば、作業は何もせずに戻り、割り込みも入れない */
+    atomic_t suspended;
 #if LPPS_WATCH
-    /* ★ 2026-11-27 (手順 293) 使っている間の見回り。下はどれも system work queue だけが触る */
+    /* ★ 2026-11-27 (手順 293) 使っている間の見回り。下はどれもドライバの列 (★ 2026-12-02 LPPS_WQ) だけが触る
+     *   (PM の suspend は、作業が終わるのを待ってから触る) */
     struct k_work_delayable watch_work;
     bool watching;          /* 見回りが動いている */
     int64_t active_ms;      /* 最後に押していた (引く量を超えた) 読み取りの時刻 */
@@ -215,6 +232,10 @@ static int lpps_interrupt_configure(const struct device *dev, gpio_flags_t flags
 static void lpps_interrupt_enable(const struct device *dev) {
     struct lpps_data *data = dev->data;
 
+    if (atomic_get(&data->suspended)) {
+        return; /* ★ 2026-12-02 (手順 337) suspend の途中・あとは入れない (resume で入れ直す) */
+    }
+
     atomic_set(&data->armed, 1);
     int ret = lpps_interrupt_configure(dev, GPIO_INT_LEVEL_LOW);
 
@@ -254,6 +275,10 @@ static void lpps_irq_reenable_work_handler(struct k_work *work) {
     struct lpps_data *data = CONTAINER_OF(dwork, struct lpps_data, irq_reenable_work);
     const struct device *dev = data->dev;
 
+    if (atomic_get(&data->suspended)) {
+        return; /* ★ 2026-12-02 (手順 337) */
+    }
+
     if (lpps_irq_is_active(dev)) {
 #if CONFIG_SPLIT54TP_LPPS_STUCK_MS > 0
         if (k_uptime_get() - data->wait_start_ms >= CONFIG_SPLIT54TP_LPPS_STUCK_MS) {
@@ -261,11 +286,11 @@ static void lpps_irq_reenable_work_handler(struct k_work *work) {
             split54tp_lpps_stuck_read();
 #endif
             /* 割り込みは切ったまま。読み取りの最後で、また lpps_interrupt_enable_when_inactive に来る */
-            k_work_submit(&data->motion_work);
+            k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
             return;
         }
 #endif
-        k_work_reschedule(&data->irq_reenable_work, K_MSEC(1));
+        k_work_reschedule_for_queue(LPPS_WQ, &data->irq_reenable_work, K_MSEC(1)); /* ★ 2026-12-02 */
         return;
     }
 
@@ -277,7 +302,7 @@ static void lpps_interrupt_enable_when_inactive(struct lpps_data *data) {
 
     if (lpps_irq_is_active(dev)) {
         data->wait_start_ms = k_uptime_get(); /* ★ 2026-11-18 */
-        k_work_reschedule(&data->irq_reenable_work, K_MSEC(1));
+        k_work_reschedule_for_queue(LPPS_WQ, &data->irq_reenable_work, K_MSEC(1)); /* ★ 2026-12-02 */
         return;
     }
 
@@ -297,8 +322,9 @@ static bool lpps_is_ready(const struct device *dev) {
 
 #if LPPS_WATCH
 /*
- * ★ 2026-11-27 (手順 293) 使っている間の見回り (先頭の説明の「変えた所 10」)。system work queue で動く
- *   (ドライバの motion_work・irq_reenable_work と同じ queue なので、ドライバの読み取りと同時には動かない)。
+ * ★ 2026-11-27 (手順 293) 使っている間の見回り (先頭の説明の「変えた所 10」)。ドライバの列で動く
+ *   (★ 2026-12-02 手順 337: system work queue → LPPS_WQ。ドライバの motion_work・irq_reenable_work と同じ列なので、
+ *   ドライバの読み取りと同時には動かない)。
  *   割り込みは、この関数の途中にも入る (割り込みの中で armed を下ろし、motion_work を入れる)。
  *   そのため L は「2 回続けて待っているのに Low、かつその間にドライバが読んでいない」で決める。
  */
@@ -308,6 +334,12 @@ static void lpps_watch_work_handler(struct k_work *work) {
     const struct device *dev = data->dev;
     const struct lpps_config *cfg = dev->config;
     const int64_t now = k_uptime_get();
+
+    if (atomic_get(&data->suspended)) {
+        data->watching = false; /* ★ 2026-12-02 (手順 337) suspend の途中・あと。見回りを止める */
+        data->low_armed_seen = false;
+        return;
+    }
 
     if (now - data->active_ms > CONFIG_SPLIT54TP_LPPS_WATCH_WINDOW_MS) {
         /* しばらく押していない → 見回りを止める (置いている間は見回らない) */
@@ -325,7 +357,7 @@ static void lpps_watch_work_handler(struct k_work *work) {
             data->low_armed_seen = false;
             k_work_cancel_delayable(&data->irq_reenable_work);
             lpps_interrupt_disable(dev);
-            k_work_submit(&data->motion_work);
+            k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
 #if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
             split54tp_lpps_watch_low();
 #endif
@@ -387,7 +419,7 @@ static void lpps_watch_work_handler(struct k_work *work) {
         }
     }
 
-    k_work_reschedule(&data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS));
+    k_work_reschedule_for_queue(LPPS_WQ, &data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS)); /* ★ 2026-12-02 */
 }
 
 /*
@@ -407,14 +439,14 @@ static void lpps_watch_stall_close(struct lpps_data *data, char kind) {
 #endif
 }
 
-/* 押している読み取りのたびに呼ぶ (lpps_filter、system work queue)。見回りが止まっていたら動かす */
+/* 押している読み取りのたびに呼ぶ (lpps_filter、ドライバの列 = ★ 2026-12-02 LPPS_WQ)。見回りが止まっていたら動かす */
 static void lpps_watch_note_active(struct lpps_data *data, int64_t now) {
     data->active_ms = now;
     data->last_read_active = true;
     if (!data->watching) {
         data->watching = true;
         data->low_armed_seen = false;
-        k_work_reschedule(&data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS));
+        k_work_reschedule_for_queue(LPPS_WQ, &data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS)); /* ★ 2026-12-02 */
     }
 }
 #endif /* LPPS_WATCH */
@@ -557,6 +589,10 @@ static void lpps_motion_work_handler(struct k_work *work) {
     int ret;
     int64_t current_time = k_uptime_get();
 
+    if (atomic_get(&data->suspended)) {
+        return; /* ★ 2026-12-02 (手順 337) suspend の途中・あと。読まない (割り込みも入れない) */
+    }
+
     // Only read data if device is ready
     if (!lpps_is_ready(dev)) {
         LOG_WRN("Device not ready for motion data");
@@ -675,7 +711,10 @@ static void lpps_motion_handler(const struct device *gpio_dev, struct gpio_callb
 
     k_work_cancel_delayable(&data->irq_reenable_work);
     lpps_interrupt_disable(data->dev);
-    k_work_submit(&data->motion_work);
+    if (atomic_get(&data->suspended)) {
+        return; /* ★ 2026-12-02 (手順 337) suspend の途中。割り込みを切るだけで、読ませない */
+    }
+    k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
 }
 
 static int lpps_init(const struct device *dev) {
@@ -694,6 +733,7 @@ static int lpps_init(const struct device *dev) {
     k_work_init_delayable(&data->irq_reenable_work, lpps_irq_reenable_work_handler);
     atomic_set(&data->behavior_calibration_pending, 0);
     atomic_set(&data->armed, 0);
+    atomic_set(&data->suspended, 0); /* ★ 2026-12-02 (手順 337) */
 #if LPPS_WATCH
     k_work_init_delayable(&data->watch_work, lpps_watch_work_handler); /* ★ 2026-11-27 (手順 293) */
 #endif
@@ -759,14 +799,23 @@ static int lpps_init(const struct device *dev) {
 static int lpps_pm_action(const struct device *dev, enum pm_device_action action) {
     const struct lpps_config *cfg = dev->config;
     struct lpps_data *data = dev->data;
+    struct k_work_sync sync; /* ★ 2026-12-02 (手順 337) */
     int ret;
 
     switch (action) {
     case PM_DEVICE_ACTION_SUSPEND:
-        k_work_cancel_delayable(&data->irq_reenable_work);
+        /*
+         * ★ 2026-12-02 (手順 337、変えた所 14) ドライバの作業は LPPS 専用の列 (別のスレッド) で動くので、ここ (ZMK の眠り。
+         *   system work queue) と同時に動くことがある。先に印を立てて、新しく始まる作業と割り込みを止め (どれも最初に見て戻る)、
+         *   動いている作業が終わるのを待ってから (I2C の待ちの途中なら最大約 1 秒)、下で割り込みと線を切る。
+         *   列が system work queue のとき (OWN_WORK_QUEUE=n) は、ここと同時には動いていないので、待たずに取り消すだけになる。
+         */
+        atomic_set(&data->suspended, 1);
+        (void)k_work_cancel_sync(&data->motion_work, &sync);
+        (void)k_work_cancel_delayable_sync(&data->irq_reenable_work, &sync);
 #if LPPS_WATCH
         /* ★ 2026-11-27 (手順 293) 見回りも止める */
-        k_work_cancel_delayable(&data->watch_work);
+        (void)k_work_cancel_delayable_sync(&data->watch_work, &sync); /* ★ 2026-12-02 終わるのを待つ */
         data->watching = false;
         /* ★ 2026-11-27 (手順 296) 止まりの途中なら閉じる。★ 2026-11-30 (手順 323) 終わり方 s */
         lpps_watch_stall_close(data, 's');
@@ -799,6 +848,7 @@ static int lpps_pm_action(const struct device *dev, enum pm_device_action action
         break;
 
     case PM_DEVICE_ACTION_RESUME:
+        atomic_set(&data->suspended, 0); /* ★ 2026-12-02 (手順 337) 作業と割り込みを、また受け付ける */
 #if DT_INST_NODE_HAS_PROP(0, power_gpios)
         if (gpio_is_ready_dt(&cfg->power_gpio)) {
             ret = gpio_pin_configure_dt(&cfg->power_gpio, GPIO_OUTPUT_ACTIVE);

@@ -6,6 +6,8 @@
 # ★ 2026-11-14 取り込んだ LPPS のドライバ (zmk-driver-lpps 7a4a67c をもとに手を入れたもの。上流は CONFIG_LPPS=n で外す)。左右とも
 #   ライセンスは src/pointing/lpps.c の先頭と src/pointing/lpps.LICENSE.txt
 target_sources_ifdef(CONFIG_SPLIT54TP_LPPS app PRIVATE src/pointing/lpps.c)
+# ★ 2026-12-02 (手順 337) LPPS の I2C を使う作業の列 (CONFIG_SPLIT54TP_LPPS_OWN_WORK_QUEUE=n なら system work queue を返すだけ)
+target_sources_ifdef(CONFIG_SPLIT54TP_LPPS app PRIVATE src/pointing/lpps_wq.c)
 
 # ★ 2026-11-23 ゴーストを捨てる charlieplex のキースキャン (ZMK 641514a の kscan_gpio_charlieplex.c をもとに手を入れたもの)。左右とも
 #   判定は include/split54tp/charlieplex_ghost.h。keyboard-project/docs/rev7-修正計画.md 手順 276

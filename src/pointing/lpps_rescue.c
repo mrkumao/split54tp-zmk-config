@@ -8,6 +8,7 @@
  *     LPPS 本体のソースは非公開で、合図を出さなくなる理由は不明。
  *   ・split54tp_lpps_reread(): ドライバの lpps_motion_work_handler と同じ読み取り (i2c_read_dt で 3 バイト → バスを閉じる 1 バイト)。
  *     読んだ値は捨てる (カーソルは動かさない)。system work queue から呼ぶ (ドライバの motion_work と同じ queue なので同時には読まない)。
+ *     ★ 2026-12-02 (手順 337) → LPPS 専用の列 (split54tp_lpps_work_q()、src/pointing/lpps_wq.c) から呼ぶ。ドライバの作業も同じ列。
  *   ・自動の読み直し: 自分の側の LPPS から CONFIG_SPLIT54TP_LPPS_KEEPALIVE_MS (既定 2000 = 2 秒、ユーザー指定) 以上
  *     動きが来なければ、その間隔ごとに読み直す。スティックを使っている間は読まない。0 にすると止める。
  *     動きは Zephyr の入力の通知 (INPUT_CALLBACK_DEFINE) で LPPS の装置からだけ受ける。値が 0 の通知は動きとみなさない。
@@ -62,6 +63,7 @@
 
 #include <split54tp/lpps_rescue.h>
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 */
+#include <split54tp/lpps_wq.h>  /* ★ 2026-12-02 (手順 337) */
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -146,6 +148,7 @@ static atomic_t disp_known;      /* last_disp_ms が入っている (1) */
 /*
  * ★ 2026-11-30 (手順 323、診断の版 2) 止まりの記録。いくつもの値をまとめて変えるので k_spinlock で守る
  *   (呼ぶのはほぼ system work queue。PM の suspend だけ別のスレッドの見込み)。
+ *   ★ 2026-12-02 (手順 337) 呼ぶのはほぼ LPPS 専用の列。数を取る (TP 復旧) のも同じ列。PM の suspend は system work queue。
  *   止まりの数え方 (いつ始まり、いつ終わるか) は src/pointing/lpps.c の「変えた所 11・12」。
  */
 #define STALL_LONG_MS 1000  /* K: これ以上の止まりを「長い」とする */
@@ -346,7 +349,8 @@ K_WORK_DELAYABLE_DEFINE(keepalive_work, keepalive_work_cb);
 static void note_use(bool key) {
     atomic_set(&last_use_ms, (atomic_val_t)k_uptime_get_32());
     if (atomic_cas(&running, 0, 1)) {
-        k_work_reschedule(&keepalive_work, key ? K_NO_WAIT : K_MSEC(KEEPALIVE_MS));
+        k_work_reschedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, /* ★ 2026-12-02 (手順 337) */
+                                    key ? K_NO_WAIT : K_MSEC(KEEPALIVE_MS));
     }
 }
 
@@ -360,7 +364,7 @@ static void keepalive_work_cb(struct k_work *work) {
         /* 止めた直後に使われていたら、動かし直す */
         if (k_uptime_get_32() - (uint32_t)atomic_get(&last_use_ms) < WINDOW_MS &&
             atomic_cas(&running, 0, 1)) {
-            k_work_reschedule(&keepalive_work, K_MSEC(KEEPALIVE_MS));
+            k_work_reschedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, K_MSEC(KEEPALIVE_MS));
         }
         return;
     }
@@ -369,7 +373,7 @@ static void keepalive_work_cb(struct k_work *work) {
     uint32_t quiet = now - (uint32_t)atomic_get(&last_motion_ms);
     if (quiet < KEEPALIVE_MS) {
         /* スティックを使っている。最後の動きから KEEPALIVE_MS たったら見直す */
-        k_work_reschedule(&keepalive_work, K_MSEC(KEEPALIVE_MS - quiet));
+        k_work_reschedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, K_MSEC(KEEPALIVE_MS - quiet));
         return;
     }
 
@@ -382,7 +386,7 @@ static void keepalive_work_cb(struct k_work *work) {
         atomic_inc(&keepalive_low);
     }
 
-    k_work_reschedule(&keepalive_work, K_MSEC(KEEPALIVE_MS));
+    k_work_reschedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, K_MSEC(KEEPALIVE_MS));
 }
 
 /* 自分の側のキーを押した */
@@ -401,7 +405,7 @@ static int keepalive_init(void) {
     /* 起動 = 使い始め。KEEPALIVE_MS 後に 1 回見る (書き込み直後・眠りから起きた直後に止まっていた場合のため) */
     atomic_set(&last_use_ms, (atomic_val_t)k_uptime_get_32());
     atomic_set(&running, 1);
-    k_work_schedule(&keepalive_work, K_MSEC(KEEPALIVE_MS));
+    k_work_schedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, K_MSEC(KEEPALIVE_MS)); /* ★ 2026-12-02 (手順 337) */
     return 0;
 }
 
@@ -417,7 +421,7 @@ SYS_INIT(keepalive_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
  *   ドリフトの大きさ (V) や数 (Z / M) が分かるよう、ここで生の値を受ける。
  *   数は「読み取り 1 回」で 1 つ (前は X / Y の知らせを別々に数えていたので、1 回の読み取りで 2 つ)。
  *   Z = X も Y も 0 の読み取り / M = どちらかが 0 でない読み取り / V = X / Y の絶対値の最大。
- *   ドライバの読み取り (system work queue) の中で呼ばれる。I2C は使わない。
+ *   ドライバの読み取り (system work queue。★ 2026-12-02 手順 337 から LPPS 専用の列) の中で呼ばれる。I2C は使わない。
  */
 void split54tp_lpps_raw_rescue(int8_t x, int8_t y) {
     /* ★ 2026-11-30 (手順 323) G: ドライバが最後に読めた時刻 (値が 0 でも) */

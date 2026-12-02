@@ -95,6 +95,29 @@ config SPLIT54TP_LPPS_WATCH_HIGH_REREAD
     default y
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-02 (手順 337、根本対策 B) LPPS の I2C を使う作業 (ドライバの読み取りと校正の書き込み・見回り・2 秒の読み直し・TP 復旧) を、
+#   system work queue ではなく LPPS 専用の work queue (スレッド 1 本、src/pointing/lpps_wq.c) で行う。
+#   LPPS が SCL を押さえると、I2C は 1 回の転送で最大 500ms (CONFIG_I2C_NRFX_TRANSFER_TIMEOUT) 待ち、読み取り 1 回で最大約 1 秒になる (手順 319)。
+#   system work queue で待つと、同じ queue のキーの読み取りも止まり、キーが押しっぱなしとみなされてくり返す見込み (手順 307・337)。
+#   n = 前と同じ (system work queue)。説明は include/split54tp/lpps_wq.h
+config SPLIT54TP_LPPS_OWN_WORK_QUEUE
+    bool "LPPS: run the I2C work on a dedicated work queue instead of the system work queue"
+    default y
+    depends on SPLIT54TP_LPPS
+
+config SPLIT54TP_LPPS_WORK_QUEUE_STACK_SIZE
+    int "LPPS: stack size of the dedicated work queue (bytes)"
+    default 2048
+    depends on SPLIT54TP_LPPS_OWN_WORK_QUEUE
+
+# 優先度。数が小さいほど先に動く。0 以上は「割り込まれる側」(preemptible) で、system work queue (-1、協調型) とキーの読み取りより下、
+#   ZMK の表示の列 (5) より上 (前は system work queue で動いていたので、表示より先だった)。I2C を待っているあいだは CPU を使わない
+config SPLIT54TP_LPPS_WORK_QUEUE_PRIORITY
+    int "LPPS: priority of the dedicated work queue (preemptible, smaller = runs first)"
+    default 4
+    range 0 14
+    depends on SPLIT54TP_LPPS_OWN_WORK_QUEUE
+
 # 押した側の LPPS を校正する (左右どちらのビルドにも要る)
 # ★ 2026-11-14 depends on を LPPS → SPLIT54TP_LPPS に
 config SPLIT54TP_TP_CALIB_LOCAL

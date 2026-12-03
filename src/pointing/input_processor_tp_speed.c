@@ -20,6 +20,12 @@
  * ★ 2026-11-08 OLED に段を出すため、今の倍率を読む tp_speed_get_percent() と、
  *   段が変わったときのイベント split54tp_tp_speed_changed を足した (include/split54tp/tp_speed.h)。
  *   保存した段を起動時に読み込んだときもイベントを出す (画面が先にできていても正しい値に直るように)。
+ *
+ * ★ 2026-12-04 sqrt-curve があるときは、倍率を掛ける前に入力 v を √|v| に縮める (スクロールの速さ tp_scroll_speed 用。
+ *   「じわっと動き始めて急に爆速」の対策。keyboard-project/docs/rev7-修正計画.md 手順 338、曲線は include/split54tp/tp_curve.h)。
+ *     出力 = √|v| × levels[段] / divisor (向きは v のまま)
+ *   √|v| は 16 倍の整数なので、割る数も 16 倍にして計算する (端数も 16 倍の単位で繰り越す)。
+ *   sqrt-curve の無いノード (カーソルの tp_speed_l / _r、エンコーダの enc_scroll_speed) は今までと同じ。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_tp_speed
@@ -33,6 +39,7 @@
 #include <drivers/input_processor.h>
 
 #include <split54tp/tp_speed.h>
+#include <split54tp/tp_curve.h> /* ★ 2026-12-04 sqrt-curve */
 
 #include <zephyr/logging/log.h>
 
@@ -53,6 +60,7 @@ struct tp_speed_config {
     uint8_t default_level;
     uint16_t divisor;
     bool reset_on_reverse;
+    bool sqrt_curve; /* ★ 2026-12-04 */
 };
 
 struct tp_speed_data {
@@ -79,7 +87,16 @@ static int tp_speed_handle_event(const struct device *dev, struct input_event *e
         }
 
         // int8 の入力 × 300% でも int16 を超えるので、32 bit で計算する
-        int32_t value = event->value * (int32_t)cfg->levels[data->level];
+        int32_t in = event->value;
+        int32_t divisor = cfg->divisor;
+
+        /* ★ 2026-12-04 sqrt-curve: v → √|v| (16 倍)。割る数も 16 倍 (端数は ±16 × divisor 未満 = int16 に入る。下の BUILD_ASSERT) */
+        if (cfg->sqrt_curve) {
+            in = split54tp_sqrt_curve16(in);
+            divisor *= SPLIT54TP_CURVE_ONE;
+        }
+
+        int32_t value = in * (int32_t)cfg->levels[data->level];
 
         if (state && state->remainder) {
             if (cfg->reset_on_reverse &&
@@ -89,10 +106,10 @@ static int tp_speed_handle_event(const struct device *dev, struct input_event *e
             value += *state->remainder;
         }
 
-        int32_t scaled = value / cfg->divisor;
+        int32_t scaled = value / divisor;
 
         if (state && state->remainder) {
-            *state->remainder = (int16_t)(value - scaled * cfg->divisor);
+            *state->remainder = (int16_t)(value - scaled * divisor);
         }
 
         event->value = scaled;
@@ -177,6 +194,9 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
     BUILD_ASSERT(DT_INST_PROP(n, default_level) < DT_INST_PROP_LEN(n, levels),                     \
                  "default-level must be an index of levels");                                      \
     BUILD_ASSERT(DT_INST_PROP(n, divisor) > 0, "divisor must be positive");                       \
+    BUILD_ASSERT(!DT_INST_PROP(n, sqrt_curve) ||                                                   \
+                     DT_INST_PROP(n, divisor) * SPLIT54TP_CURVE_ONE <= INT16_MAX,                  \
+                 "sqrt-curve: divisor x 16 must fit the int16 remainder");                        \
     static const uint16_t tp_speed_codes_##n[] = DT_INST_PROP(n, codes);                           \
     static const uint16_t tp_speed_levels_##n[] = DT_INST_PROP(n, levels);                         \
     static const struct tp_speed_config tp_speed_config_##n = {                                    \
@@ -188,6 +208,7 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
         .default_level = DT_INST_PROP(n, default_level),                                           \
         .divisor = DT_INST_PROP(n, divisor),                                                       \
         .reset_on_reverse = DT_INST_PROP(n, reset_remainder_on_reverse),                           \
+        .sqrt_curve = DT_INST_PROP(n, sqrt_curve),                                                 \
     };                                                                                             \
     static struct tp_speed_data tp_speed_data_##n = {                                              \
         .level = DT_INST_PROP(n, default_level),                                                   \

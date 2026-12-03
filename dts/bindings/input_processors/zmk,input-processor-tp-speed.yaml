@@ -3,6 +3,7 @@
 #   出力 = 入力 × levels[段] / divisor (divisor の既定は 100 = パーセント。端数は track-remainders で次へ繰り越す)
 # ★ 2026-11-11 スクロールの速さ (1% より細かい刻みが要る) のため divisor を足した
 # ★ 2026-11-15 エンコーダの速さ (enc_scroll_speed) のため reset-remainder-on-reverse を足した
+# ★ 2026-12-04 スクロールの速さ (tp_scroll_speed) の曲線のため sqrt-curve を足した (keyboard-project/docs/rev7-修正計画.md 手順 338)
 
 description: Scaler whose level can be changed at runtime (saved to settings)
 
@@ -32,3 +33,6 @@ properties:
   reset-remainder-on-reverse:
     type: boolean
     description: 入力の向き (正負) が端数と逆になったら端数を捨てる (★ 2026-11-15 エンコーダの速さ用。逆に回し始めたノッチが前の端数で消えないように)
+  sqrt-curve:
+    type: boolean
+    description: 倍率を掛ける前に入力 v を √|v| に縮める (向きはそのまま。★ 2026-12-04 スクロール用。強く押したときの速さの伸びを小さくする。divisor × 16 が int16 に入ること)

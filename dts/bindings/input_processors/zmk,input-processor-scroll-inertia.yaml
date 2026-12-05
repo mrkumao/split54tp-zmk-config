@@ -17,11 +17,11 @@ properties:
     description: 見る・送るホイールの code (既定 8 = INPUT_REL_WHEEL)
   start-rate:
     type: int
-    default: 15
+    default: 2
     description: 手を止める直前の回す速さがこれ以上 (ノッチ/秒) のときだけ慣性を出す
   min-notches:
     type: int
-    default: 4
+    default: 2
     description: 続けて回したノッチがこれ以上のときだけ慣性を出す
   gain-percent:
     type: int
@@ -33,7 +33,7 @@ properties:
     description: 慣性の速さが小さくなる時定数 (ミリ秒)。大きいほど長く続く
   stop-rate:
     type: int
-    default: 3
+    default: 1
     description: 慣性の速さがこれより遅く (ノッチ/秒) なったら終わる
   max-ms:
     type: int

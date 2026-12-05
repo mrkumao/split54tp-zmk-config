@@ -14,13 +14,21 @@
  *     3. キーを押す (左右どちらでも)・エンコーダを回す (同じ向きでも逆でも) と、すぐ止める。
  *   ・回す速さは、ノッチの間隔をならした値 (新しい間隔を半分の重みで足す) から求める
  *     (速さそのものをならすと、間隔がばらついたときに速く出すぎた。手元の計算)。
- *   ・手を止めたかどうか: 最後のノッチから、ならした間隔の 2 倍 (INERTIA_IDLE_MIN_MS〜INERTIA_IDLE_MAX_MS) の間、
- *     次のノッチが来なければ止めたとみなし、すぐ 1 目盛り送って慣性を始める (回していたときより 1 間隔ぶん遅れる)。
- *     1.5 倍にすると、間隔がばらついたときや、ゆっくりにしながら止めるときに、回している途中で慣性が始まり
- *     余分な目盛りが出た (手元の計算)。待った分をまとめて送ると 2 目盛りが一度に跳ぶので、1 目盛りだけにした。
- *     間隔が INERTIA_GAP_MS より空いたら速さを測り直すので、ゆっくり 1 ノッチずつ回すときは慣性は出ない。
+ *   ・手を止めたかどうか: 最後のノッチから、ならした間隔の 1.25 倍 (INERTIA_IDLE_MIN_MS〜INERTIA_IDLE_MAX_MS) の間、
+ *     次のノッチが来なければ止めたとみなし、慣性を始める (★ 2026-12-05 (2 回目) の説明。最初の版は 2 倍)。
+ *     間隔が INERTIA_GAP_MS より空いたら速さを測り直す (1 ノッチだけ回したときは慣性は出ない)。
  *   ・送るのはホイールの 1 目盛りずつ (高分解能のスクロールではない) ので、終わりぎわは目盛りの間が空いて跳ぶように見える。
  *   ・数字の初めの値は手元の見積もり (実機で未確認)。split54tp_right.overlay の enc_inertia で変える。
+ *
+ * ★ 2026-12-05 (2 回目、手順 353) ユーザー (書き込んで試して): 「かなり強く回さないと慣性が効かないので、2，3 クリックでも効くように。
+ *   ゆっくり回せば、ゆっくり、速く回せば速く」。
+ *   ・ゆっくり回したときも測れるように、測り直す間隔 INERTIA_GAP_MS を 150 → 600 ms (約 1.7 ノッチ/秒 まで) にした。
+ *     始める速さ・ノッチの数・終わる速さは overlay で下げた (2 ノッチ/秒・2 ノッチ・1 ノッチ/秒)。
+ *   ・手を止めたとみなすまでを、ならした間隔の 2 倍 → 1.25 倍にした (ゆっくり回したとき、慣性の始まりが遅れすぎないように)。
+ *     慣性は最後のノッチの時刻から数え始める (待った分も数えるので、1.25 倍の時点で 1 目盛り、次は 2 間隔目ごろ = 回していたときの間隔に近い)。
+ *   ・1.25 倍だと、回している途中で間隔が少し空いたとき (ばらつき・ゆっくりにしながら回す) にも慣性の 1 目盛りが先に出る。
+ *     そのあと 2.5 間隔以内に同じ向きのノッチが来たら、そのノッチを 1 つ送らない (先に出した 1 目盛りの代わり)。
+ *     → 余分な目盛りは出ず、1 目盛りが少し早く出るだけになる (手元の計算で確かめた)。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_scroll_inertia
@@ -41,11 +49,11 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
 
-/* ノッチの間隔がこれより空いたら、回す速さを測り直す (ms) */
-#define INERTIA_GAP_MS 150
-/* 手を止めたとみなすまでの時間 (ならした間隔の 2 倍を、この範囲に収める。ms) */
-#define INERTIA_IDLE_MIN_MS 40
-#define INERTIA_IDLE_MAX_MS 150
+/* ノッチの間隔がこれより空いたら、回す速さを測り直す (ms)。★ 2026-12-05 (2 回目) 150 → 600 */
+#define INERTIA_GAP_MS 600
+/* 手を止めたとみなすまでの時間 (ならした間隔の 1.25 倍を、この範囲に収める。ms)。★ 2026-12-05 (2 回目) 2 倍 → 1.25 倍 */
+#define INERTIA_IDLE_MIN_MS 30
+#define INERTIA_IDLE_MAX_MS 750
 /* 慣性で送る間隔の範囲 (ms)。速いときは 1 回に 2 目盛り以上まとめて送る */
 #define INERTIA_STEP_MIN_MS 10
 #define INERTIA_STEP_MAX_MS 250
@@ -80,6 +88,7 @@ struct inertia_data {
     int32_t coast_acc_m;  /* まだ送っていない端数 (ミリノッチ) */
     int64_t coast_last_ms;
     int64_t coast_start_ms;
+    uint8_t coast_sent; /* ★ 2026-12-05 (2 回目) 最後のノッチのあとに慣性で送った目盛りの数 */
 };
 
 /* 次に送るまでの間隔 (ms): 端数 acc_m (ミリノッチ) が 1 目盛り (1000) になるまでの時間 */
@@ -120,6 +129,7 @@ static int32_t inertia_coast_step_locked(const struct inertia_config *cfg, struc
 /* 慣性を止めて、回す速さも測り直しにする (キーを押したとき)。lock を持って呼ぶ */
 static void inertia_reset_locked(struct inertia_data *data) {
     data->coasting = false;
+    data->coast_sent = 0;
     data->count = 0;
     data->avg16 = 0;
     data->rate_m = 0;
@@ -141,11 +151,21 @@ static int inertia_handle_event(const struct device *dev, struct input_event *ev
     const int64_t now = k_uptime_get();
     int32_t idle_ms;
 
+    bool swallow = false;
+
     k_spinlock_key_t key = k_spin_lock(&data->lock);
 
     data->coasting = false; /* 回したら慣性は止める (同じ向きでも逆でも) */
 
     const int64_t dt = now - data->last_ms;
+
+    /* ★ 2026-12-05 (2 回目) 慣性の 1 目盛りを先に出したあと、2.5 間隔以内に同じ向きのノッチが来た = まだ回していた。
+     *   先に出した 1 目盛りの代わりに、このノッチを 1 つ送らない */
+    if (data->coast_sent > 0 && data->last_ms != 0 && dir == data->coast_dir &&
+        dt <= (int64_t)data->avg16 * 5 / 32) {
+        swallow = true;
+    }
+    data->coast_sent = 0;
 
     if (data->last_ms == 0 || dir != data->dir || dt > INERTIA_GAP_MS) {
         data->count = 1; /* 測り直し */
@@ -161,7 +181,7 @@ static int inertia_handle_event(const struct device *dev, struct input_event *ev
         if (data->count < UINT8_MAX) {
             data->count += (uint8_t)MIN(notches, UINT8_MAX - data->count);
         }
-        idle_ms = CLAMP(data->avg16 / 8, INERTIA_IDLE_MIN_MS, INERTIA_IDLE_MAX_MS);
+        idle_ms = CLAMP(data->avg16 * 5 / 64, INERTIA_IDLE_MIN_MS, INERTIA_IDLE_MAX_MS); /* 1.25 倍 */
     }
     data->last_ms = now;
     data->dir = dir;
@@ -171,6 +191,12 @@ static int inertia_handle_event(const struct device *dev, struct input_event *ev
 
     k_work_reschedule(&data->work, K_MSEC(idle_ms));
 
+    if (swallow) {
+        event->value -= dir;
+        if (event->value == 0) {
+            return ZMK_INPUT_PROC_STOP; /* このノッチは送らない */
+        }
+    }
     return ZMK_INPUT_PROC_CONTINUE;
 }
 
@@ -194,13 +220,13 @@ static void inertia_work_handler(struct k_work *work) {
             next_ms = (int32_t)(data->idle_ms - since);
         } else if (data->last_ms != 0 && data->count >= cfg->min_notches &&
                    data->rate_m >= (int32_t)cfg->start_rate * 1000) {
-            /* すぐ 1 目盛り送り (端数を 1 目盛りにしておく)、そこから回していた速さで続ける */
+            /* ★ 2026-12-05 (2 回目) 最後のノッチの時刻から数え始める (待った 1.25 間隔ぶんで 1 目盛り、端数 0.25 は繰り越す) */
             data->coasting = true;
             data->coast_dir = data->dir;
             data->coast_rate_m = (int32_t)((int64_t)data->rate_m * cfg->gain_percent / 100);
-            data->coast_acc_m = 1000;
-            data->coast_last_ms = now;
-            data->coast_start_ms = now;
+            data->coast_acc_m = 0;
+            data->coast_last_ms = data->last_ms;
+            data->coast_start_ms = data->last_ms;
             LOG_DBG("scroll inertia: start %d mn/s dir %d", (int)data->coast_rate_m, (int)data->coast_dir);
             send = inertia_coast_step_locked(cfg, data, now, &next_ms);
             send_dir = data->coast_dir;
@@ -208,6 +234,9 @@ static void inertia_work_handler(struct k_work *work) {
     } else {
         send = inertia_coast_step_locked(cfg, data, now, &next_ms);
         send_dir = data->coast_dir;
+    }
+    if (send > 0) {
+        data->coast_sent = (uint8_t)MIN((int32_t)data->coast_sent + send, UINT8_MAX);
     }
 
     k_spin_unlock(&data->lock, key);

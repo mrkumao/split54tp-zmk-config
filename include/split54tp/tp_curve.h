@@ -19,6 +19,8 @@
  *     段を 2 つ下げる (S8 → S6) と、いちばん遅い速さは約半分、強く押したとき (v = 49 前後) は √・S8 とほぼ同じになる。
  *   ・計算は整数。|v|^(2/3) の 16 倍 = 立方根 (|v|² × 16³) を返す (1 → 16 ちょうど。√ と同じ 16 倍なので、割る数の扱いも同じ)。
  *     |v| は 65535 で頭打ち (|v|² × 4096 < 2^45。64 ビットで計算する)。
+ *
+ * ★ 2026-12-05 (2 回目) 3/4 乗の曲線 split54tp_pow34_curve16() を足した (手順 352。下の説明)。
  */
 
 #pragma once
@@ -88,6 +90,48 @@ static inline int32_t split54tp_pow23_curve16(int32_t v) {
 
     const uint64_t one3 = (uint64_t)SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE; /* 16³ = 4096 */
     const int32_t r = (int32_t)split54tp_icbrt_u64(a * a * one3);
+
+    return (v < 0) ? -r : r;
+}
+
+/*
+ * ★ 2026-12-05 (2 回目) 3/4 乗の曲線を足した (rev7-修正計画.md 手順 352。ユーザーが案 D を選んだ)。
+ *   ・背景: 2/3 乗を S5 で使って「S4 の速さが少し続き、徐々に上がっていくのがよい」(ユーザー)。
+ *     段を S4 にして 3/4 乗にすると、いちばん遅い速さ (v = 1) は S4 のまま、強く押したとき (v = 112) は 2/3 乗・S5 とほぼ同じ (+4%)。
+ *     1 → 1、4 → 2.83、15 → 7.6、49 → 18.5、112 → 34.4。
+ *   ・計算は整数。|v|^(3/4) の 16 倍 = 4 乗根 (|v|³ × 16⁴) を返す (1 → 16 ちょうど。√ と同じ 16 倍なので、割る数の扱いも同じ)。
+ *     |v| は 65535 で頭打ち ((2^16 − 1)³ × 2^16 < 2^64。64 ビットで計算する)。
+ */
+
+/* ★ 2026-12-05 切り捨ての整数の 4 乗根 (x < 2^64。答えは 2^16 未満なので、二分探索で 16 回。mid ≤ 65535 なので mid^4 < 2^64) */
+static inline uint32_t split54tp_iroot4_u64(uint64_t x) {
+    uint32_t lo = 0;
+    uint32_t hi = 1u << 16;
+
+    while (hi - lo > 1) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        const uint64_t m2 = (uint64_t)mid * mid;
+
+        if (m2 * m2 <= x) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+/* ★ 2026-12-05 |v|^(3/4) × 16 (切り捨て)。符号は v と同じ。v = 0 なら 0 */
+static inline int32_t split54tp_pow34_curve16(int32_t v) {
+    uint64_t a = (v < 0) ? (uint64_t)(-(int64_t)v) : (uint64_t)v;
+
+    if (a > 65535u) {
+        a = 65535u;
+    }
+
+    const uint64_t one4 = (uint64_t)SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE *
+                          SPLIT54TP_CURVE_ONE; /* 16⁴ = 65536 */
+    const int32_t r = (int32_t)split54tp_iroot4_u64(a * a * a * one4);
 
     return (v < 0) ? -r : r;
 }

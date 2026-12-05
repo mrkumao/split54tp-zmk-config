@@ -35,6 +35,8 @@ if ((NOT CONFIG_ZMK_SPLIT) OR CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     )
     # ★ 2026-11-11 スティックのドリフトを捨てる「門」(左右のスティックの受信がある右だけ)
     target_sources_ifdef(CONFIG_SPLIT54TP_TP_DRIFT app PRIVATE src/pointing/input_processor_tp_drift.c)
+    # ★ 2026-12-05 エンコーダの慣性スクロール (&msc の受け口がある右だけ。keyboard-project/docs/rev7-修正計画.md 手順 352)
+    target_sources_ifdef(CONFIG_SPLIT54TP_SCROLL_INERTIA app PRIVATE src/pointing/input_processor_scroll_inertia.c)
     # ★ 2026-11-15 BT のプロファイルごとに OS のレイヤーを合わせる (キーマップがある右だけ)
     # ★ 2026-12-01 接続先 (BT の番号 / USB) ごとに OS を覚える + OS を選ぶ behavior (&os_sel)。手順 324
     target_sources_ifdef(CONFIG_SPLIT54TP_OS_LAYERS app PRIVATE

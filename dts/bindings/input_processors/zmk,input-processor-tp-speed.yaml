@@ -5,6 +5,7 @@
 # ★ 2026-11-15 エンコーダの速さ (enc_scroll_speed) のため reset-remainder-on-reverse を足した
 # ★ 2026-12-04 スクロールの速さ (tp_scroll_speed) の曲線のため sqrt-curve を足した (keyboard-project/docs/rev7-修正計画.md 手順 338)
 # ★ 2026-12-05 2/3 乗の曲線 pow23-curve を足した (ユーザーが案 C2 を選んだ。sqrt-curve とは同時に使えない)
+# ★ 2026-12-05 (2 回目) 3/4 乗の曲線 pow34-curve と、速さをならす smooth-ms を足した (ユーザーが案 D を選んだ。手順 352)
 
 description: Scaler whose level can be changed at runtime (saved to settings)
 
@@ -40,3 +41,10 @@ properties:
   pow23-curve:
     type: boolean
     description: 倍率を掛ける前に入力 v を |v|^(2/3) に縮める (向きはそのまま。★ 2026-12-05 スクロール用。√ より伸びが大きい。divisor × 16 が int16 に入ること。sqrt-curve とは同時に使えない)
+  pow34-curve:
+    type: boolean
+    description: 倍率を掛ける前に入力 v を |v|^(3/4) に縮める (向きはそのまま。★ 2026-12-05 (2 回目) スクロール用。2/3 乗より伸びが大きい。divisor × 16 が int16 に入ること。曲線は 1 つだけ付けられる)
+  smooth-ms:
+    type: int
+    default: 0
+    description: 曲線のあとの値を、この時定数 (ミリ秒) でならしてから倍率を掛ける (★ 2026-12-05 (2 回目) スクロール用。力の段で速さが段になるのをなだらかにする)。0 = ならさない。値が 100 ms より空いたときと向きが変わったときは、ならさずに今の値から始める

@@ -1,0 +1,41 @@
+# split54tp 用 (2026-12-05、keyboard-project/docs/rev7-修正計画.md 手順 351・352)
+# エンコーダの慣性スクロール。src/pointing/input_processor_scroll_inertia.c
+#   &msc の受け口 (msc_input_listener) のいちばん前に付けて、回す速さを測る (値はそのまま通す)。
+#   速く回して手を止めると、このノード自身を入力の機器としてホイールの値を送り続ける
+#   (受け口は zmk,input-listener の device = <&このノード>)。キーを押す・エンコーダを回すと止まる。
+
+description: Inertia (momentum) scrolling after a fast encoder spin
+
+compatible: "zmk,input-processor-scroll-inertia"
+
+include: ip_zero_param.yaml
+
+properties:
+  code:
+    type: int
+    default: 8
+    description: 見る・送るホイールの code (既定 8 = INPUT_REL_WHEEL)
+  start-rate:
+    type: int
+    default: 15
+    description: 手を止める直前の回す速さがこれ以上 (ノッチ/秒) のときだけ慣性を出す
+  min-notches:
+    type: int
+    default: 4
+    description: 続けて回したノッチがこれ以上のときだけ慣性を出す
+  gain-percent:
+    type: int
+    default: 100
+    description: 慣性の始めの速さ = 回していた速さ × これ / 100
+  decay-ms:
+    type: int
+    default: 500
+    description: 慣性の速さが小さくなる時定数 (ミリ秒)。大きいほど長く続く
+  stop-rate:
+    type: int
+    default: 3
+    description: 慣性の速さがこれより遅く (ノッチ/秒) なったら終わる
+  max-ms:
+    type: int
+    default: 3000
+    description: 慣性で送る時間の上限 (ミリ秒)

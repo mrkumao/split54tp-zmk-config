@@ -314,6 +314,13 @@ RC(2,1)                                             RC(2,8)
      *   ゆっくりスクロールしたいときに速い (いちばん遅い所で約 8 刻み/秒) → 案 C2 を選んだ。
      *   段を 2 つ下げて S6 で使う前提: いちばん遅い速さは √・S8 の約半分 (約 4 刻み/秒)、強く押したとき (v = 49 前後) は √・S8 とほぼ同じ。
      *   √ に戻すときは pow23-curve; を sqrt-curve; に書き換える (段の番号は保存されたまま残るので、戻したら S8 へ上げ直す)。
+     * ★ 2026-12-05 (2 回目) pow23-curve → pow34-curve (|v|^(3/4)) + smooth-ms = 200 (案 D。手順 351・352)。
+     *   ユーザー (2/3 乗・S5 で試して): 「S4 のスピードが少しつづき、徐々にスピードが上がっていく感じがよい。
+     *   今は途中で止まる感じになり、階段状にスピードが変わる」。
+     *   S4 で使う前提: いちばん遅い速さは S4 のまま (約 2 刻み/秒)、強く押したとき (v = 112) は 2/3 乗・S5 とほぼ同じ (+4%)。
+     *   smooth-ms: センサの値が 1 増えるたびに速さが約 2 割ずつ段で上がるのを、0.2 秒の時定数でならす (src/pointing/input_processor_tp_speed.c)。
+     *   既定の段 (設定レイヤーの「既定」のキー) を S5 (4) → S4 (3) にした。
+     *   2/3 乗に戻すときは pow34-curve; を pow23-curve; に、default-level を 4 に戻し、smooth-ms の行を消す (段は S5 へ上げ直す)。
      */
     tp_scroll_speed: tp_scroll_speed {
         compatible = "zmk,input-processor-tp-speed";
@@ -322,9 +329,10 @@ RC(2,1)                                             RC(2,8)
         codes = <INPUT_REL_WHEEL INPUT_REL_HWHEEL>;   /* ★ 2026-11-21 HWHEEL を追加 */
         levels = <5 7 10 14 20 28 40 56 80 125>;
         divisor = <1000>;
-        default-level = <4>;
+        default-level = <3>;   /* ★ 2026-12-05 (2 回目) 4 (S5) → 3 (S4)。pow34-curve を S4 で使うため */
         track-remainders;
-        pow23-curve;  /* ★ 2026-12-05 sqrt-curve から変更 (案 C2)。手順 338 の続き */
+        pow34-curve;  /* ★ 2026-12-05 (2 回目) pow23-curve から変更 (案 D)。★ 2026-12-05 sqrt-curve → pow23-curve (案 C2) */
+        smooth-ms = <200>;   /* ★ 2026-12-05 (2 回目) 速さを 0.2 秒の時定数でならす (案 D) */
     };
 
     /*

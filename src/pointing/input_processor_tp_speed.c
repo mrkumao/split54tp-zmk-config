@@ -30,6 +30,18 @@
  * ★ 2026-12-05 pow23-curve を足した (√ の代わりに |v|^(2/3)。ユーザーが案 C2 を選んだ。手順 338 の続き)。
  *     出力 = |v|^(2/3) × levels[段] / divisor (向きは v のまま)。16 倍の整数で返すのは √ と同じなので、割る数の扱いも同じ。
  *   sqrt-curve と pow23-curve は同時に付けられない (BUILD_ASSERT)。
+ *
+ * ★ 2026-12-05 (2 回目) pow34-curve (|v|^(3/4)) と smooth-ms (速さをならす) を足した
+ *   (ユーザーが案 D を選んだ。keyboard-project/docs/rev7-修正計画.md 手順 351・352)。
+ *   ・ユーザー: 「S4 のスピードが少しつづき、徐々にスピードが上がっていく感じがよい。今は途中で止まる感じになり、階段状にスピードが変わる」。
+ *   ・pow34-curve: S4 で使うと、いちばん遅い速さは S4 のまま、強く押したときは 2/3 乗・S5 とほぼ同じ (tp_curve.h)。
+ *   ・smooth-ms: 曲線のあとの値を、時定数 smooth-ms でならしてから倍率を掛ける。
+ *     センサの値は整数なので、力が 1 増えるたびに速さが約 2 割ずつ段で上がっていた (手順 351 の計算)。ならすと段の変わり目がなだらかになる。
+ *     ならした値の合計は元の値の合計とほぼ同じ (速さの平均は変わらない)。
+ *     前の値から TP_SPEED_SMOOTH_GAP_MS より空いた (離した) ときと、向きが変わったときは、ならさずに今の値から始める (動き始めが遅れない)。
+ *     離すと値が来なくなるので、すぐ止まる (ならした分の「余り」は送らない)。
+ *     状態は listener (state->input_device_index) と codes の番号ごとに持つ (左右のスティック・上下と左右のスクロールが混ざらないように)。
+ *   ・曲線は 1 つだけ付けられる (BUILD_ASSERT)。smooth-ms の無いノード (カーソル・エンコーダ) は今までと同じ。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_tp_speed
@@ -66,6 +78,21 @@ struct tp_speed_config {
     bool reset_on_reverse;
     bool sqrt_curve; /* ★ 2026-12-04 */
     bool pow23_curve; /* ★ 2026-12-05 */
+    bool pow34_curve; /* ★ 2026-12-05 (2 回目) */
+    uint16_t smooth_ms; /* ★ 2026-12-05 (2 回目) 0 = ならさない */
+};
+
+/* ★ 2026-12-05 (2 回目) smooth-ms の状態。listener の番号は 8 未満、codes は先頭の 2 つまで (それより先はならさない)。
+ *   右のビルドの listener は 5 つ (右のスティック・左のスティック・&mmv・&msc・エンコーダの慣性)。番号の付き方は devicetree しだい */
+#define TP_SPEED_SMOOTH_LISTENERS 8
+#define TP_SPEED_SMOOTH_CODES 2
+/* この時間より前の値から空いたら、ならさずに今の値から始める (ms)。読み取りは 1 秒に約 140 回 (約 7 ms ごと) */
+#define TP_SPEED_SMOOTH_GAP_MS 100
+
+struct tp_speed_smooth {
+    int64_t last_ms; /* 前の値の時刻。0 = まだ無い */
+    int32_t s256;    /* ならした値 (曲線のあとの値の 256 倍) */
+    int32_t frac;    /* 整数にしたときの端数 (256 倍、符号つき)。次へ繰り越す */
 };
 
 struct tp_speed_data {
@@ -74,7 +101,34 @@ struct tp_speed_data {
 #if IS_ENABLED(CONFIG_SETTINGS)
     struct k_work_delayable save_work;
 #endif
+    struct tp_speed_smooth smooth[TP_SPEED_SMOOTH_LISTENERS][TP_SPEED_SMOOTH_CODES]; /* ★ 2026-12-05 (2 回目) */
 };
+
+/*
+ * ★ 2026-12-05 (2 回目) 値 x (曲線のあとの値) をならして返す。時定数 tau_ms の 1 次の遅れ:
+ *   s ← s + (x − s) × dt / (tau + dt)。返すのは s を整数にした値 (端数は繰り越す)。
+ *   x は 16 × 4096 以下 (曲線の頭打ち) なので 256 倍しても int32 に入る。差 × dt は 64 ビットで計算する。
+ */
+static int32_t tp_speed_smooth_value(struct tp_speed_smooth *sm, int32_t x, uint16_t tau_ms) {
+    const int64_t now = k_uptime_get();
+    const int64_t dt = now - sm->last_ms;
+    const int32_t x256 = x * 256;
+
+    if (sm->last_ms == 0 || dt > TP_SPEED_SMOOTH_GAP_MS || (x > 0 && sm->s256 < 0) ||
+        (x < 0 && sm->s256 > 0)) {
+        sm->s256 = x256; /* 動き始め・離したあと・向きが変わった: 今の値から */
+        sm->frac = 0;
+    } else if (dt > 0) {
+        sm->s256 += (int32_t)(((int64_t)x256 - sm->s256) * dt / ((int64_t)tau_ms + dt));
+    }
+    sm->last_ms = now;
+
+    const int32_t acc = sm->s256 + sm->frac;
+    const int32_t out = acc / 256; /* 0 の方へ切り捨て。端数は符号つきで残す */
+
+    sm->frac = acc - out * 256;
+    return out;
+}
 
 static int tp_speed_handle_event(const struct device *dev, struct input_event *event,
                                  uint32_t param1, uint32_t param2,
@@ -102,6 +156,15 @@ static int tp_speed_handle_event(const struct device *dev, struct input_event *e
         } else if (cfg->pow23_curve) { /* ★ 2026-12-05 v → |v|^(2/3) (16 倍)。割る数の扱いは sqrt-curve と同じ */
             in = split54tp_pow23_curve16(in);
             divisor *= SPLIT54TP_CURVE_ONE;
+        } else if (cfg->pow34_curve) { /* ★ 2026-12-05 (2 回目) v → |v|^(3/4) (16 倍)。割る数の扱いは sqrt-curve と同じ */
+            in = split54tp_pow34_curve16(in);
+            divisor *= SPLIT54TP_CURVE_ONE;
+        }
+
+        /* ★ 2026-12-05 (2 回目) smooth-ms: 倍率を掛ける前にならす (listener と codes の番号ごと) */
+        if (cfg->smooth_ms > 0 && state && state->input_device_index < TP_SPEED_SMOOTH_LISTENERS &&
+            i < TP_SPEED_SMOOTH_CODES) {
+            in = tp_speed_smooth_value(&data->smooth[state->input_device_index][i], in, cfg->smooth_ms);
         }
 
         int32_t value = in * (int32_t)cfg->levels[data->level];
@@ -202,11 +265,14 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
     BUILD_ASSERT(DT_INST_PROP(n, default_level) < DT_INST_PROP_LEN(n, levels),                     \
                  "default-level must be an index of levels");                                      \
     BUILD_ASSERT(DT_INST_PROP(n, divisor) > 0, "divisor must be positive");                       \
-    BUILD_ASSERT(!(DT_INST_PROP(n, sqrt_curve) || DT_INST_PROP(n, pow23_curve)) ||                 \
+    BUILD_ASSERT(!(DT_INST_PROP(n, sqrt_curve) || DT_INST_PROP(n, pow23_curve) ||                  \
+                   DT_INST_PROP(n, pow34_curve)) ||                                                \
                      DT_INST_PROP(n, divisor) * SPLIT54TP_CURVE_ONE <= INT16_MAX,                  \
-                 "sqrt-curve / pow23-curve: divisor x 16 must fit the int16 remainder");          \
-    BUILD_ASSERT(!(DT_INST_PROP(n, sqrt_curve) && DT_INST_PROP(n, pow23_curve)),                   \
-                 "sqrt-curve and pow23-curve cannot be used together");                           \
+                 "sqrt-curve / pow23-curve / pow34-curve: divisor x 16 must fit the int16 remainder"); \
+    BUILD_ASSERT((DT_INST_PROP(n, sqrt_curve) + DT_INST_PROP(n, pow23_curve) +                     \
+                  DT_INST_PROP(n, pow34_curve)) <= 1,                                              \
+                 "only one of sqrt-curve / pow23-curve / pow34-curve can be used");               \
+    BUILD_ASSERT(DT_INST_PROP(n, smooth_ms) <= 2000, "smooth-ms must be 0..2000");                 \
     static const uint16_t tp_speed_codes_##n[] = DT_INST_PROP(n, codes);                           \
     static const uint16_t tp_speed_levels_##n[] = DT_INST_PROP(n, levels);                         \
     static const struct tp_speed_config tp_speed_config_##n = {                                    \
@@ -220,6 +286,8 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
         .reset_on_reverse = DT_INST_PROP(n, reset_remainder_on_reverse),                           \
         .sqrt_curve = DT_INST_PROP(n, sqrt_curve),                                                 \
         .pow23_curve = DT_INST_PROP(n, pow23_curve),                                               \
+        .pow34_curve = DT_INST_PROP(n, pow34_curve),                                               \
+        .smooth_ms = DT_INST_PROP(n, smooth_ms),                                                   \
     };                                                                                             \
     static struct tp_speed_data tp_speed_data_##n = {                                              \
         .level = DT_INST_PROP(n, default_level),                                                   \

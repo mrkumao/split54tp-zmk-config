@@ -524,6 +524,12 @@
          *   (ユーザー指示「iOS プロファイルのときは、日本語入力 ON は右 Opt、OFF は左 Opt に」。keyboard-project/docs/rev7-修正計画.md 手順 331)
          *   Mac は Karabiner-Elements の「オプションキーを単体で押したときに、英数・かなキーを送信する」が同じことをしている
          *   (左 = japanese_eisuu = LANG2、右 = japanese_kana = LANG1)。iPhone / iPad にはそれがないので、キーボード側で送る。
+         * ★ 2026-12-05 Mac も同じにした (下の mac_layer。ユーザーが選んだ案 A、keyboard-project/docs/rev7-修正計画.md 手順 348)。
+         *   Karabiner が split54tp をつかんでいると、キーも TP も約 6 秒おきに 0.2〜0.4 秒止まり、あとからまとめて届いた
+         *   (Karabiner を止めると出なかった。手順 346・347)。そこで Karabiner の Devices で split54tp の「Modify events」を切り、
+         *   英数 / かな はキーボード側で送る。HHKB などほかのキーボードは、今までどおり Karabiner のルールで切り替わる。
+         * ★ 2026-12-05 Mac・iOS の L1 + A (左 Alt) と L2 + ; (右 Alt) も同じにした (mac_l1/l2・ios_l1/l2 の差分のレイヤー。
+         *   ユーザー指示「L1 + A でも Opt、L2 + ; でも Opt としていたが、これも左側を英数、右側をかなに」。手順 349)。
          *   hold-preferred: ほかのキーを押した時点ですぐ Opt (Opt + 文字が遅れない)。何も押さずに 0.2 秒たつと Opt。
          *   retro-tap: 0.2 秒より長く押していても、ほかのキーを押さずに離せば 英数 / かな を送る (Karabiner の to_if_alone に近づける)。
          *   LANG1 / LANG2 は HID のキーボードの表 (0x90 / 0x91) で、今の記述子 (HKRO) の範囲内 → つなぎ直しは要らない見込み。
@@ -763,12 +769,14 @@
         mac_layer {
             display-name = "Mac";
             /* Macの修飾キー: 左CTRLの位置→CMD / 左Spaceの長押し→CTRL。他は &trans でレイヤー0を透過 */
+            /* ★ 2026-12-05 外側の親指 (Opt) を iOS と同じにした: 単体で押すと 左 = 英数 / 右 = かな (上の opt_ime、手順 348)。
+             *   前は LALT / RALT のまま透過し、Karabiner-Elements が単体の Opt を 英数 / かな に変えていた */
             bindings = <
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // num
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // upper
             &kp LGUI  &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // home : 左CTRLの位置 → CMD(GUI)
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // lower
-            &trans    &ctl_spc LCTRL SPACE    &trans    &trans    &trans    &trans      // thumb: 外側は LALT(=Opt) のまま透過。左Space の長押し = CTRL
+            &opt_ime LALT LANG2    &ctl_spc LCTRL SPACE    &trans    &trans    &trans    &opt_ime RALT LANG1      // thumb: 外側 = 単体で 英数 / かな、ほかのキーと一緒なら Opt。左Space の長押し = CTRL
             &trans    &trans      // ホイールのプッシュ
             >;
             sensor-bindings = <&enc_scroll &enc_scroll>;
@@ -778,6 +786,7 @@
             display-name = "iOS";   // ★ 2026-11-15 iPad → iOS に改名 (ユーザー指定)。src/display/status_screen.c の MAC_LAYER_NAMES と合わせる
             /* iPadOSもCMD系。中身はMacと同じだが、将来分けられるよう別レイヤーにしてある */
             /* ★ 2026-12-02 外側の親指 (Opt) だけ Mac と違う: 単体で押すと 左 = 英数 / 右 = かな (上の opt_ime、手順 331) */
+            /* ★ 2026-12-05 Mac も同じになった (手順 348)。今は Mac と同じ中身 */
             bindings = <
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // num
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // upper
@@ -946,7 +955,7 @@
             bindings = <
 &trans         &btm_1         &btm_2         &btm_3         &btm_4         &btm_5         &trans         &trans         &trans         &trans         &trans         &trans   // ★ 2026-11-21 1〜5 = Ctrl / Cmd + で BT1〜5 (btm_1〜btm_5)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N5))   // Enter の位置 = PrtSc → Mac: Cmd+Shift+5 (撮り方を選ぶ画面)
+&trans         &opt_ime LALT LANG2 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N5))   // Enter の位置 = PrtSc → Mac: Cmd+Shift+5 (撮り方を選ぶ画面)。★ 2026-12-05 A の位置 = Opt (単体で押すと 英数。L1 の左 Alt。手順 349)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -958,7 +967,7 @@
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N5))   // Enter の位置 = PrtSc → Mac: Cmd+Shift+5 (撮り方を選ぶ画面)
+&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &opt_ime RALT LANG1 &kp LG(LS(N5))   // Enter の位置 = PrtSc → Mac: Cmd+Shift+5 (撮り方を選ぶ画面)。★ 2026-12-05 ; の位置 = Opt (単体で押すと かな。L2 の右 Alt。手順 349)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -982,7 +991,7 @@
             bindings = <
 &trans         &btm_1         &btm_2         &btm_3         &btm_4         &btm_5         &trans         &trans         &trans         &trans         &trans         &trans   // ★ 2026-11-21 1〜5 = Ctrl / Cmd + で BT1〜5 (btm_1〜btm_5)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N4))   // Enter の位置 = PrtSc → iOS: Cmd+Shift+4 (撮ってすぐ書き込み)
+&trans         &opt_ime LALT LANG2 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N4))   // Enter の位置 = PrtSc → iOS: Cmd+Shift+4 (撮ってすぐ書き込み)。★ 2026-12-05 A の位置 = Opt (単体で押すと 英数。L1 の左 Alt。手順 349)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -994,7 +1003,7 @@
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(N4))   // Enter の位置 = PrtSc → iOS: Cmd+Shift+4 (撮ってすぐ書き込み)
+&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &opt_ime RALT LANG1 &kp LG(LS(N4))   // Enter の位置 = PrtSc → iOS: Cmd+Shift+4 (撮ってすぐ書き込み)。★ 2026-12-05 ; の位置 = Opt (単体で押すと かな。L2 の右 Alt。手順 349)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ

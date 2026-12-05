@@ -1,0 +1,30 @@
+# split54tp: ホイールの目盛りを 1 つずつに分けて、間を空けて送る (2026-12-05、keyboard-project/docs/rev7-修正計画.md 手順 362)
+# src/pointing/input_processor_wheel_spread.c
+
+description: Spread multi-tick wheel events into single ticks over time
+
+compatible: "zmk,input-processor-wheel-spread"
+
+include: ip_zero_param.yaml
+
+properties:
+  code:
+    type: int
+    default: 8
+    description: 分けるホイールの code (既定 8 = INPUT_REL_WHEEL)
+  first-step-ms:
+    type: int
+    default: 25
+    description: 回し始め (知らせの間隔が分からないとき) の、目盛りどうしの間 (ミリ秒)
+  min-step-ms:
+    type: int
+    default: 10
+    description: 目盛りどうしの間の下限 (ミリ秒)
+  max-step-ms:
+    type: int
+    default: 80
+    description: 目盛りどうしの間の上限 (ミリ秒)
+  max-backlog:
+    type: int
+    default: 8
+    description: ためておく目盛りの上限。超えた分はまとめて送る (遅れがたまらないように)

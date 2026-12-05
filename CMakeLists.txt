@@ -37,6 +37,8 @@ if ((NOT CONFIG_ZMK_SPLIT) OR CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     target_sources_ifdef(CONFIG_SPLIT54TP_TP_DRIFT app PRIVATE src/pointing/input_processor_tp_drift.c)
     # ★ 2026-12-05 エンコーダの慣性スクロール (&msc の受け口がある右だけ。keyboard-project/docs/rev7-修正計画.md 手順 352)
     target_sources_ifdef(CONFIG_SPLIT54TP_SCROLL_INERTIA app PRIVATE src/pointing/input_processor_scroll_inertia.c)
+    # ★ 2026-12-05 ホイールの目盛りを 1 つずつに分けて送る (手順 362)
+    target_sources_ifdef(CONFIG_SPLIT54TP_WHEEL_SPREAD app PRIVATE src/pointing/input_processor_wheel_spread.c)
     # ★ 2026-11-15 BT のプロファイルごとに OS のレイヤーを合わせる (キーマップがある右だけ)
     # ★ 2026-12-01 接続先 (BT の番号 / USB) ごとに OS を覚える + OS を選ぶ behavior (&os_sel)。手順 324
     target_sources_ifdef(CONFIG_SPLIT54TP_OS_LAYERS app PRIVATE

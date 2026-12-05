@@ -222,6 +222,12 @@
  *   慣性の目盛りの数もおおよそ半分になる (25 ノッチ/秒 で 10 クリック → +14 が +7、10 ノッチ/秒 で 3 クリック → +5 が +2。手元の計算)。
  *   ゆっくり (4 ノッチ/秒 くらいまで) 回したときは、始めの速さが stop-rate (1 ノッチ/秒) を下回るので慣性は出なくなる。
  *   やめるときは、msc_input_listener の &enc_inertia と、下の enc_inertia・enc_inertia_listener を消す。
+ * ★ 2026-12-05 (4 回目、手順 362) ユーザー: 「スムーズさはまだ欠けておりかくかくします」(Brave、W9、回している間。手順 355・361・362)。
+ *   W9 (×4) では 1 クリックが 1 回の知らせで 4 目盛りになり、画面が 4 目盛りぶん一度に跳ぶ。
+ *   &enc_spread (src/pointing/input_processor_wheel_spread.c) を &enc_scroll_speed の後ろに付け、1 目盛りずつに分けて間を空けて送る
+ *   (間 = クリックの間隔 ÷ 4。10〜80 ms。回し始めは 25 ms)。進む量は同じ。慣性の目盛りも同じように分ける。
+ *   分けた目盛りは enc_spread_listener が受けて送る。キーを押す・逆に回すと残りは捨てる。
+ *   やめるときは、msc_input_listener と enc_inertia_listener の &enc_spread と、下の enc_spread・enc_spread_listener を消す。
  */
 / {
     enc_inertia: enc_inertia {
@@ -238,11 +244,27 @@
     enc_inertia_listener: enc_inertia_listener {
         compatible = "zmk,input-listener";
         device = <&enc_inertia>;
-        input-processors = <&enc_scroll_speed>;
+        input-processors = <&enc_scroll_speed &enc_spread>;   /* ★ 2026-12-05 (4 回目) &enc_spread を後ろに足した */
+    };
+
+    /* ★ 2026-12-05 (4 回目、手順 362) 目盛りを 1 つずつに分けて送る。数字は binding の既定と同じ (書いておくと直しやすい) */
+    enc_spread: enc_spread {
+        compatible = "zmk,input-processor-wheel-spread";
+        #input-processor-cells = <0>;
+        first-step-ms = <25>;  /* 回し始め (間隔が分からないとき) の目盛りどうしの間 */
+        min-step-ms = <10>;    /* 速く回したとき (25 クリック/秒 × 4 = 100 目盛り/秒) に追いつける間 */
+        max-step-ms = <80>;    /* ゆっくり (3 クリック/秒 くらい) でも 1 クリックの 4 目盛りを広げる */
+        max-backlog = <8>;     /* ためるのは 2 クリック分まで。超えた分はまとめて送る */
+    };
+
+    /* 分けた目盛りを受けて送る (input-processors なし = そのまま送る) */
+    enc_spread_listener: enc_spread_listener {
+        compatible = "zmk,input-listener";
+        device = <&enc_spread>;
     };
 
     msc_input_listener {
-        input-processors = <&enc_inertia &enc_scroll_speed>;   /* ★ 2026-12-05 &enc_inertia を前に足した */
+        input-processors = <&enc_inertia &enc_scroll_speed &enc_spread>;   /* ★ 2026-12-05 &enc_inertia を前に、(4 回目) &enc_spread を後ろに足した */
     };
 };
 

@@ -9,6 +9,8 @@ DT_COMPAT_ZMK_BEHAVIOR_TP_FIX := zmk,behavior-tp-fix
 DT_COMPAT_ZMK_INPUT_PROCESSOR_TP_DRIFT := zmk,input-processor-tp-drift
 # ★ 2026-12-05 エンコーダの慣性スクロール (手順 352)
 DT_COMPAT_ZMK_INPUT_PROCESSOR_SCROLL_INERTIA := zmk,input-processor-scroll-inertia
+# ★ 2026-12-05 ホイールの目盛りを 1 つずつに分けて送る (手順 362)
+DT_COMPAT_ZMK_INPUT_PROCESSOR_WHEEL_SPREAD := zmk,input-processor-wheel-spread
 DT_COMPAT_LPPS := lpps
 DT_COMPAT_ZMK_SPLIT54TP_OS_LAYERS := zmk,split54tp-os-layers
 DT_COMPAT_ZMK_SPLIT54TP_KSCAN_CHARLIEPLEX := zmk,split54tp-kscan-charlieplex
@@ -172,6 +174,12 @@ config SPLIT54TP_TP_DRIFT
 config SPLIT54TP_SCROLL_INERTIA
     bool
     default $(dt_compat_enabled,$(DT_COMPAT_ZMK_INPUT_PROCESSOR_SCROLL_INERTIA))
+
+# ★ 2026-12-05 ホイールの目盛りを 1 つずつに分けて、間を空けて送る (src/pointing/input_processor_wheel_spread.c。keyboard-project/docs/rev7-修正計画.md 手順 362)。
+# ノード (enc_spread) は右の overlay にだけあるので、右のビルドでだけ有効になる
+config SPLIT54TP_WHEEL_SPREAD
+    bool
+    default $(dt_compat_enabled,$(DT_COMPAT_ZMK_INPUT_PROCESSOR_WHEEL_SPREAD))
 
 # ★ 2026-11-15 BT のプロファイルごとに OS のレイヤーを合わせる (src/os_layers.c)。キーマップの os_layers ノードがあるときだけ。
 # キーマップを持つセントラル (右) でだけコンパイルする (CMakeLists.txt)。keyboard-project/docs/rev7-修正計画.md 手順 222

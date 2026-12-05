@@ -11,6 +11,14 @@
  *   ・計算は整数。√|v| の 16 倍を返す (√1 = 16 ちょうど)。|v| は 65535 で頭打ち (掛け算があふれないように)。
  *   ・使うのは src/pointing/input_processor_tp_speed.c の sqrt-curve (split54tp.dtsi の tp_scroll_speed)。
  *     手元の確かめ (ホストの C) からも読むので、Zephyr のヘッダは入れない。
+ *
+ * ★ 2026-12-05 2/3 乗の曲線を足した (rev7-修正計画.md 手順 338 の続き。ユーザーが案 C2 を選んだ)。
+ *   ・背景: √ で「爆速」は収まったが、段を S8 に上げて使うと、いちばん遅い速さ (v = 1) も上がり (約 8 刻み/秒)、
+ *     ゆっくりスクロールしたいときに速い。√ は v = 1 → 112 で 10.6 倍にしか伸びないので、段で全体を下げると強く押したときが遅くなる。
+ *   ・ここでは v を |v|^(2/3) にする。1 → 1、4 → 2.5、15 → 6.1、49 → 13.4、112 → 23.2 (√ より伸びが大きい)。
+ *     段を 2 つ下げる (S8 → S6) と、いちばん遅い速さは約半分、強く押したとき (v = 49 前後) は √・S8 とほぼ同じになる。
+ *   ・計算は整数。|v|^(2/3) の 16 倍 = 立方根 (|v|² × 16³) を返す (1 → 16 ちょうど。√ と同じ 16 倍なので、割る数の扱いも同じ)。
+ *     |v| は 65535 で頭打ち (|v|² × 4096 < 2^45。64 ビットで計算する)。
  */
 
 #pragma once
@@ -49,6 +57,37 @@ static inline int32_t split54tp_sqrt_curve16(int32_t v) {
     }
 
     const int32_t r = (int32_t)split54tp_isqrt_u32(a * (uint32_t)(SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE));
+
+    return (v < 0) ? -r : r;
+}
+
+/* ★ 2026-12-05 切り捨ての整数の立方根 (x < 2^45 のとき。答えは 2^15 未満なので、二分探索で 15 回) */
+static inline uint32_t split54tp_icbrt_u64(uint64_t x) {
+    uint32_t lo = 0;
+    uint32_t hi = 1u << 15; /* hi^3 = 2^45 > x */
+
+    while (hi - lo > 1) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+
+        if ((uint64_t)mid * mid * mid <= x) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+/* ★ 2026-12-05 |v|^(2/3) × 16 (切り捨て)。符号は v と同じ。v = 0 なら 0 */
+static inline int32_t split54tp_pow23_curve16(int32_t v) {
+    uint64_t a = (v < 0) ? (uint64_t)(-(int64_t)v) : (uint64_t)v;
+
+    if (a > 65535u) {
+        a = 65535u;
+    }
+
+    const uint64_t one3 = (uint64_t)SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE * SPLIT54TP_CURVE_ONE; /* 16³ = 4096 */
+    const int32_t r = (int32_t)split54tp_icbrt_u64(a * a * one3);
 
     return (v < 0) ? -r : r;
 }

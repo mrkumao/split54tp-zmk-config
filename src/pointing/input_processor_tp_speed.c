@@ -26,6 +26,10 @@
  *     出力 = √|v| × levels[段] / divisor (向きは v のまま)
  *   √|v| は 16 倍の整数なので、割る数も 16 倍にして計算する (端数も 16 倍の単位で繰り越す)。
  *   sqrt-curve の無いノード (カーソルの tp_speed_l / _r、エンコーダの enc_scroll_speed) は今までと同じ。
+ *
+ * ★ 2026-12-05 pow23-curve を足した (√ の代わりに |v|^(2/3)。ユーザーが案 C2 を選んだ。手順 338 の続き)。
+ *     出力 = |v|^(2/3) × levels[段] / divisor (向きは v のまま)。16 倍の整数で返すのは √ と同じなので、割る数の扱いも同じ。
+ *   sqrt-curve と pow23-curve は同時に付けられない (BUILD_ASSERT)。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_tp_speed
@@ -61,6 +65,7 @@ struct tp_speed_config {
     uint16_t divisor;
     bool reset_on_reverse;
     bool sqrt_curve; /* ★ 2026-12-04 */
+    bool pow23_curve; /* ★ 2026-12-05 */
 };
 
 struct tp_speed_data {
@@ -93,6 +98,9 @@ static int tp_speed_handle_event(const struct device *dev, struct input_event *e
         /* ★ 2026-12-04 sqrt-curve: v → √|v| (16 倍)。割る数も 16 倍 (端数は ±16 × divisor 未満 = int16 に入る。下の BUILD_ASSERT) */
         if (cfg->sqrt_curve) {
             in = split54tp_sqrt_curve16(in);
+            divisor *= SPLIT54TP_CURVE_ONE;
+        } else if (cfg->pow23_curve) { /* ★ 2026-12-05 v → |v|^(2/3) (16 倍)。割る数の扱いは sqrt-curve と同じ */
+            in = split54tp_pow23_curve16(in);
             divisor *= SPLIT54TP_CURVE_ONE;
         }
 
@@ -194,9 +202,11 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
     BUILD_ASSERT(DT_INST_PROP(n, default_level) < DT_INST_PROP_LEN(n, levels),                     \
                  "default-level must be an index of levels");                                      \
     BUILD_ASSERT(DT_INST_PROP(n, divisor) > 0, "divisor must be positive");                       \
-    BUILD_ASSERT(!DT_INST_PROP(n, sqrt_curve) ||                                                   \
+    BUILD_ASSERT(!(DT_INST_PROP(n, sqrt_curve) || DT_INST_PROP(n, pow23_curve)) ||                 \
                      DT_INST_PROP(n, divisor) * SPLIT54TP_CURVE_ONE <= INT16_MAX,                  \
-                 "sqrt-curve: divisor x 16 must fit the int16 remainder");                        \
+                 "sqrt-curve / pow23-curve: divisor x 16 must fit the int16 remainder");          \
+    BUILD_ASSERT(!(DT_INST_PROP(n, sqrt_curve) && DT_INST_PROP(n, pow23_curve)),                   \
+                 "sqrt-curve and pow23-curve cannot be used together");                           \
     static const uint16_t tp_speed_codes_##n[] = DT_INST_PROP(n, codes);                           \
     static const uint16_t tp_speed_levels_##n[] = DT_INST_PROP(n, levels);                         \
     static const struct tp_speed_config tp_speed_config_##n = {                                    \
@@ -209,6 +219,7 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
         .divisor = DT_INST_PROP(n, divisor),                                                       \
         .reset_on_reverse = DT_INST_PROP(n, reset_remainder_on_reverse),                           \
         .sqrt_curve = DT_INST_PROP(n, sqrt_curve),                                                 \
+        .pow23_curve = DT_INST_PROP(n, pow23_curve),                                               \
     };                                                                                             \
     static struct tp_speed_data tp_speed_data_##n = {                                              \
         .level = DT_INST_PROP(n, default_level),                                                   \

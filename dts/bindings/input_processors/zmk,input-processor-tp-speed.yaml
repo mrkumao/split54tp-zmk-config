@@ -4,6 +4,7 @@
 # ★ 2026-11-11 スクロールの速さ (1% より細かい刻みが要る) のため divisor を足した
 # ★ 2026-11-15 エンコーダの速さ (enc_scroll_speed) のため reset-remainder-on-reverse を足した
 # ★ 2026-12-04 スクロールの速さ (tp_scroll_speed) の曲線のため sqrt-curve を足した (keyboard-project/docs/rev7-修正計画.md 手順 338)
+# ★ 2026-12-05 2/3 乗の曲線 pow23-curve を足した (ユーザーが案 C2 を選んだ。sqrt-curve とは同時に使えない)
 
 description: Scaler whose level can be changed at runtime (saved to settings)
 
@@ -36,3 +37,6 @@ properties:
   sqrt-curve:
     type: boolean
     description: 倍率を掛ける前に入力 v を √|v| に縮める (向きはそのまま。★ 2026-12-04 スクロール用。強く押したときの速さの伸びを小さくする。divisor × 16 が int16 に入ること)
+  pow23-curve:
+    type: boolean
+    description: 倍率を掛ける前に入力 v を |v|^(2/3) に縮める (向きはそのまま。★ 2026-12-05 スクロール用。√ より伸びが大きい。divisor × 16 が int16 に入ること。sqrt-curve とは同時に使えない)

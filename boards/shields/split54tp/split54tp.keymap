@@ -532,6 +532,8 @@
          *   ユーザー指示「L1 + A でも Opt、L2 + ; でも Opt としていたが、これも左側を英数、右側をかなに」。手順 349)。
          *   hold-preferred: ほかのキーを押した時点ですぐ Opt (Opt + 文字が遅れない)。何も押さずに 0.2 秒たつと Opt。
          *   retro-tap: 0.2 秒より長く押していても、ほかのキーを押さずに離せば 英数 / かな を送る (Karabiner の to_if_alone に近づける)。
+         *   → ★ 2026-12-08 retro-tap を外した (ユーザー: 「長押しで Opt / Alt になっていない」= 長押しして離すと 英数 / かな に切り替わってしまう。
+         *     手順 370)。今は 0.2 秒より短く押して離したときだけ 英数 / かな。0.2 秒たったら Opt で、離しても切り替えない。
          *   LANG1 / LANG2 は HID のキーボードの表 (0x90 / 0x91) で、今の記述子 (HKRO) の範囲内 → つなぎ直しは要らない見込み。
          *   ⚠ iOS がこのキーボードの 英数 / かな を受け付けるかは未確認 (iPadOS は Apple 以外のキーボードを US 配列として扱う)。
          *   https://zmk.dev/docs/keymaps/behaviors/hold-tap
@@ -542,8 +544,7 @@
             #binding-cells = <2>;
             flavor = "hold-preferred";
             tapping-term-ms = <200>;
-            retro-tap;
-            bindings = <&kp>, <&kp>;
+            bindings = <&kp>, <&kp>;   // ★ 2026-12-08 retro-tap を外した (手順 370)
         };
 
         /*
@@ -554,7 +555,8 @@
          *   名前を分けたのは、図と一覧で Windows を「Alt」と出すためと、あとで Windows だけ変えられるようにするため。
          *   ATOK はそのままでは反応しない (手順 368 で試した)。ATOK のキーカスタマイズで 日本語入力 ON / OFF を
          *   「Ime-on」「Ime-off」に割り当てると切り替わった (ユーザーが確かめた)。前は AutoHotkey が単体の Alt を 無変換 / 変換 に変えていた。
-         *   ⚠ 0.2 秒より長く押して、ほかのキーを押さずに離すと、Alt を押して離したことになる (そのあと retro-tap で 英数 / かな も送る)。
+         *   ⚠ 0.2 秒より長く押して、ほかのキーを押さずに離すと、Alt を押して離したことになる (★ 2026-12-08 retro-tap を外したので
+         *     英数 / かな は送らない。手順 370)。
          *     Windows ではそのときメニューバーや Office の KeyTips が出ることがある (未確認)。短く押したときは Alt を送らない。
          *   https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime
          *   https://zmk.dev/docs/keymaps/behaviors/hold-tap
@@ -564,8 +566,7 @@
             #binding-cells = <2>;
             flavor = "hold-preferred";
             tapping-term-ms = <200>;
-            retro-tap;
-            bindings = <&kp>, <&kp>;
+            bindings = <&kp>, <&kp>;   // ★ 2026-12-08 retro-tap を外した (手順 370)
         };
 
         /*

@@ -547,6 +547,28 @@
         };
 
         /*
+         * ★ 2026-12-08 Windows の左右の Alt: ほかのキーを押さずに離すと 英数 / かな、ほかのキーと一緒なら Alt
+         *   (ユーザー指示「Mac と同じキーで進めて」。keyboard-project/docs/rev7-修正計画.md 手順 368・369)。
+         *   中身は opt_ime と同じで、送るキーも Mac と同じ LANG2 (英数) / LANG1 (かな)。Windows では IME オフ / オン
+         *   (VK_IME_OFF / VK_IME_ON、Windows 10 1903 以降) として届く。
+         *   名前を分けたのは、図と一覧で Windows を「Alt」と出すためと、あとで Windows だけ変えられるようにするため。
+         *   ATOK はそのままでは反応しない (手順 368 で試した)。ATOK のキーカスタマイズで 日本語入力 ON / OFF を
+         *   「Ime-on」「Ime-off」に割り当てると切り替わった (ユーザーが確かめた)。前は AutoHotkey が単体の Alt を 無変換 / 変換 に変えていた。
+         *   ⚠ 0.2 秒より長く押して、ほかのキーを押さずに離すと、Alt を押して離したことになる (そのあと retro-tap で 英数 / かな も送る)。
+         *     Windows ではそのときメニューバーや Office の KeyTips が出ることがある (未確認)。短く押したときは Alt を送らない。
+         *   https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime
+         *   https://zmk.dev/docs/keymaps/behaviors/hold-tap
+         */
+        alt_ime: alt_ime {
+            compatible = "zmk,behavior-hold-tap";
+            #binding-cells = <2>;
+            flavor = "hold-preferred";
+            tapping-term-ms = <200>;
+            retro-tap;
+            bindings = <&kp>, <&kp>;
+        };
+
+        /*
          * ホイール回転 → マウススクロール
          *
          * ⚠ 2026-09-03 実機で判明: bindings に &msc を直接書くと「全く動かない」。
@@ -753,6 +775,8 @@
         /*
          * ★ 2026-11-15 Windows (BT2)。左 Space の長押し = Win (ユーザー指定)。ほかは Base のまま。
          *   ⚠ 長押しのまま何も押さずに離すとスタートメニューが開く (上の ctl_spc の説明)。
+         * ★ 2026-12-08 外側の親指 (Alt) を Mac と同じにした: 単体で押すと 左 = 英数 / 右 = かな、ほかのキーと一緒なら Alt
+         *   (上の alt_ime、手順 369)。前は LALT / RALT のまま透過し、AutoHotkey が単体の Alt を 無変換 / 変換 に変えていた
          */
         win_layer {
             display-name = "Win";
@@ -761,7 +785,7 @@
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // upper
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // home
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // lower
-            &trans    &ctl_spc LGUI SPACE    &trans    &trans    &trans    &trans      // thumb: 左Space の長押し = Win
+            &alt_ime LALT LANG2    &ctl_spc LGUI SPACE    &trans    &trans    &trans    &alt_ime RALT LANG1      // thumb: 外側 = 単体で 英数 / かな、ほかのキーと一緒なら Alt。左Space の長押し = Win
             &trans    &trans      // ホイールのプッシュ
             >;
         };
@@ -919,7 +943,7 @@
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)
+&trans         &alt_ime LALT LANG2 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)。★ 2026-12-08 A の位置 = Alt (単体で押すと 英数。L1 の左 Alt。手順 369)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -931,7 +955,7 @@
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)
+&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &alt_ime RALT LANG1 &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)。★ 2026-12-08 ; の位置 = Alt (単体で押すと かな。L2 の右 Alt。手順 369)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ

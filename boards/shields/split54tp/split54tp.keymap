@@ -534,6 +534,10 @@
          *   retro-tap: 0.2 秒より長く押していても、ほかのキーを押さずに離せば 英数 / かな を送る (Karabiner の to_if_alone に近づける)。
          *   → ★ 2026-12-08 retro-tap を外した (ユーザー: 「長押しで Opt / Alt になっていない」= 長押しして離すと 英数 / かな に切り替わってしまう。
          *     手順 370)。今は 0.2 秒より短く押して離したときだけ 英数 / かな。0.2 秒たったら Opt で、離しても切り替えない。
+         *   → ★ 2026-12-08 (同じ日の後で) Mac で短く押したつもりの 英数 / かな を時々取りこぼした (0.2 秒を少し超えていた見込み。手順 371)。
+         *     tapping-term-ms 200 → 300、hold-while-undecided を足した: 押した瞬間に Opt を押し、0.3 秒より短く離したら
+         *     Opt を離してから 英数 / かな を送る (Karabiner の to: option + to_if_alone と同じ形)。延ばしても Opt + 外のマウスのクリックは遅れない。
+         *     Mac・iOS だけ (opt_ime)。Windows (alt_ime) は Alt を押すとメニューが出るので 0.2 秒・hold-while-undecided なしのまま。
          *   LANG1 / LANG2 は HID のキーボードの表 (0x90 / 0x91) で、今の記述子 (HKRO) の範囲内 → つなぎ直しは要らない見込み。
          *   ⚠ iOS がこのキーボードの 英数 / かな を受け付けるかは未確認 (iPadOS は Apple 以外のキーボードを US 配列として扱う)。
          *   https://zmk.dev/docs/keymaps/behaviors/hold-tap
@@ -543,14 +547,17 @@
             compatible = "zmk,behavior-hold-tap";
             #binding-cells = <2>;
             flavor = "hold-preferred";
-            tapping-term-ms = <200>;
+            tapping-term-ms = <300>;   // ★ 2026-12-08 200 → 300 (手順 371)
+            hold-while-undecided;      // ★ 2026-12-08 押した瞬間に Opt。短く離したら Opt を離してから 英数 / かな (手順 371)
             bindings = <&kp>, <&kp>;   // ★ 2026-12-08 retro-tap を外した (手順 370)
         };
 
         /*
          * ★ 2026-12-08 Windows の左右の Alt: ほかのキーを押さずに離すと 英数 / かな、ほかのキーと一緒なら Alt
          *   (ユーザー指示「Mac と同じキーで進めて」。keyboard-project/docs/rev7-修正計画.md 手順 368・369)。
-         *   中身は opt_ime と同じで、送るキーも Mac と同じ LANG2 (英数) / LANG1 (かな)。Windows では IME オフ / オン
+         *   中身は opt_ime と同じで、送るキーも Mac と同じ LANG2 (英数) / LANG1 (かな)。
+         *   (★ 2026-12-08 手順 371 で opt_ime だけ 0.3 秒・hold-while-undecided にした。alt_ime は 0.2 秒のまま。
+         *    Windows は Alt を押して離すだけでメニューが出るので、押した瞬間に Alt を送る hold-while-undecided は使わない)Windows では IME オフ / オン
          *   (VK_IME_OFF / VK_IME_ON、Windows 10 1903 以降) として届く。
          *   名前を分けたのは、図と一覧で Windows を「Alt」と出すためと、あとで Windows だけ変えられるようにするため。
          *   ATOK はそのままでは反応しない (手順 368 で試した)。ATOK のキーカスタマイズで 日本語入力 ON / OFF を

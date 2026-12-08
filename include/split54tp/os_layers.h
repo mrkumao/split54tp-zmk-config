@@ -9,6 +9,9 @@
 
 #include <stdint.h>
 
+/* ★ 2026-12-09 Windows の OS の番号 (上の並びの位置)。スクロールの速さ (input_processor_tp_speed.c の windows-wheel-scale) が使う */
+#define SPLIT54TP_OS_WIN 1
+
 /*
  * OS を選ぶ (behavior の &os_sel から呼ぶ)。layer は OS のレイヤーの番号 (キーマップの MAC / WIN など)。
  * すぐその OS のレイヤーにして、今の接続先 (USB で使っていれば USB、そうでなければ選んでいる BT の番号) の OS として覚える。

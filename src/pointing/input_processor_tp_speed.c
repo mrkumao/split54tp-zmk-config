@@ -42,6 +42,15 @@
  *     離すと値が来なくなるので、すぐ止まる (ならした分の「余り」は送らない)。
  *     状態は listener (state->input_device_index) と codes の番号ごとに持つ (左右のスティック・上下と左右のスクロールが混ざらないように)。
  *   ・曲線は 1 つだけ付けられる (BUILD_ASSERT)。smooth-ms の無いノード (カーソル・エンコーダ) は今までと同じ。
+ *
+ * ★ 2026-12-09 windows-wheel-scale を足した (ユーザーが案 K を選んだ。keyboard-project/docs/rev7-修正計画.md 手順 377〜379)。
+ *   ・ユーザー: 「ゆっくりスクロールしようとすると段々の速度になる」→「Mac側は少しだけカクつくもののわりとスムーズ。
+ *     Windows側は (画面が跳ぶのも、速さが段で変わるのも) 両方」。Windows の「一度にスクロールする行数」は 4 だった。
+ *   ・Windows では 1 目盛り = その行数ぶん画面が跳ぶ。ユーザーが行数を 1 にし、ここで OS が Windows のときだけ
+ *     上下のホイール (INPUT_REL_WHEEL) を割る前に windows-wheel-scale 倍する (端数の繰り越しの前なので、目盛りが
+ *     1 つずつ、間を詰めて出る)。進む行数は今までと同じで、1 回の跳びは 1/倍、回数は 倍。
+ *   ・OS は src/os_layers.c の split54tp_os_current() (今有効な OS のレイヤー)。Mac・iOS などは今までと同じ。
+ *   ・左右のホイール (HWHEEL) は掛けない (Windows の横の設定は別で、変えていないため)。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_tp_speed
@@ -54,8 +63,13 @@
 #include <zephyr/sys/util.h>
 #include <drivers/input_processor.h>
 
+#include <zephyr/dt-bindings/input/input-event-codes.h> /* ★ 2026-12-09 INPUT_REL_WHEEL */
+
 #include <split54tp/tp_speed.h>
 #include <split54tp/tp_curve.h> /* ★ 2026-12-04 sqrt-curve */
+#if IS_ENABLED(CONFIG_SPLIT54TP_OS_LAYERS)
+#include <split54tp/os_layers.h> /* ★ 2026-12-09 windows-wheel-scale */
+#endif
 
 #include <zephyr/logging/log.h>
 
@@ -80,7 +94,17 @@ struct tp_speed_config {
     bool pow23_curve; /* ★ 2026-12-05 */
     bool pow34_curve; /* ★ 2026-12-05 (2 回目) */
     uint16_t smooth_ms; /* ★ 2026-12-05 (2 回目) 0 = ならさない */
+    uint8_t windows_wheel_scale; /* ★ 2026-12-09 1 = 掛けない */
 };
+
+/* ★ 2026-12-09 今の OS が Windows か (OS のレイヤーが無いビルドでは false) */
+static bool tp_speed_os_is_windows(void) {
+#if IS_ENABLED(CONFIG_SPLIT54TP_OS_LAYERS)
+    return split54tp_os_current() == SPLIT54TP_OS_WIN;
+#else
+    return false;
+#endif
+}
 
 /* ★ 2026-12-05 (2 回目) smooth-ms の状態。listener の番号は 8 未満、codes は先頭の 2 つまで (それより先はならさない)。
  *   右のビルドの listener は 5 つ (右のスティック・左のスティック・&mmv・&msc・エンコーダの慣性)。番号の付き方は devicetree しだい */
@@ -168,6 +192,13 @@ static int tp_speed_handle_event(const struct device *dev, struct input_event *e
         }
 
         int32_t value = in * (int32_t)cfg->levels[data->level];
+
+        /* ★ 2026-12-09 windows-wheel-scale: Windows のときだけ、上下のホイールを割る前に倍にする。
+         *   倍は 1〜8 (下の BUILD_ASSERT)。今の値 (スクロール: in ≤ 16 × 4096・levels ≤ 125 /
+         *   エンコーダ: in は 1 ノッチ 1 前後・levels ≤ 4000) なら × 8 でも int32 に十分入る */
+        if (cfg->windows_wheel_scale > 1 && event->code == INPUT_REL_WHEEL && tp_speed_os_is_windows()) {
+            value *= cfg->windows_wheel_scale;
+        }
 
         if (state && state->remainder) {
             if (cfg->reset_on_reverse &&
@@ -273,6 +304,9 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
                   DT_INST_PROP(n, pow34_curve)) <= 1,                                              \
                  "only one of sqrt-curve / pow23-curve / pow34-curve can be used");               \
     BUILD_ASSERT(DT_INST_PROP(n, smooth_ms) <= 2000, "smooth-ms must be 0..2000");                 \
+    BUILD_ASSERT(DT_INST_PROP(n, windows_wheel_scale) >= 1 &&                                      \
+                     DT_INST_PROP(n, windows_wheel_scale) <= 8,                                    \
+                 "windows-wheel-scale must be 1..8");                                              \
     static const uint16_t tp_speed_codes_##n[] = DT_INST_PROP(n, codes);                           \
     static const uint16_t tp_speed_levels_##n[] = DT_INST_PROP(n, levels);                         \
     static const struct tp_speed_config tp_speed_config_##n = {                                    \
@@ -288,6 +322,7 @@ static struct zmk_input_processor_driver_api tp_speed_driver_api = {
         .pow23_curve = DT_INST_PROP(n, pow23_curve),                                               \
         .pow34_curve = DT_INST_PROP(n, pow34_curve),                                               \
         .smooth_ms = DT_INST_PROP(n, smooth_ms),                                                   \
+        .windows_wheel_scale = DT_INST_PROP(n, windows_wheel_scale),                               \
     };                                                                                             \
     static struct tp_speed_data tp_speed_data_##n = {                                              \
         .level = DT_INST_PROP(n, default_level),                                                   \

@@ -321,6 +321,10 @@ RC(2,1)                                             RC(2,8)
      *   smooth-ms: センサの値が 1 増えるたびに速さが約 2 割ずつ段で上がるのを、0.2 秒の時定数でならす (src/pointing/input_processor_tp_speed.c)。
      *   既定の段 (設定レイヤーの「既定」のキー) を S5 (4) → S4 (3) にした。
      *   2/3 乗に戻すときは pow34-curve; を pow23-curve; に、default-level を 4 に戻し、smooth-ms の行を消す (段は S5 へ上げ直す)。
+     * ★ 2026-12-09 windows-wheel-scale = 4 (案 K。手順 377〜379)。ユーザー: 「ゆっくりは段々の速度」→ Windows で目立つ (Mac はわりとスムーズ)。
+     *   Windows の「一度にスクロールする行数」を 4 → 1 にし (ユーザーが Windows の設定で変える)、OS が Windows のときだけ
+     *   上下のホイールを割る前に 4 倍する (src/pointing/input_processor_tp_speed.c)。進む行数は今までと同じ、1 回の跳びは 4 行 → 1 行。
+     *   左右 (HWHEEL) は掛けない。やめるときは windows-wheel-scale の行を消し、Windows の行数を 4 に戻す (エンコーダの enc_scroll_speed も)。
      */
     tp_scroll_speed: tp_scroll_speed {
         compatible = "zmk,input-processor-tp-speed";
@@ -333,6 +337,7 @@ RC(2,1)                                             RC(2,8)
         track-remainders;
         pow34-curve;  /* ★ 2026-12-05 (2 回目) pow23-curve から変更 (案 D)。★ 2026-12-05 sqrt-curve → pow23-curve (案 C2) */
         smooth-ms = <200>;   /* ★ 2026-12-05 (2 回目) 速さを 0.2 秒の時定数でならす (案 D) */
+        windows-wheel-scale = <4>;   /* ★ 2026-12-09 Windows のときだけ上下を 4 倍 (Windows の行数 1 と組み。案 K) */
     };
 
     /*
@@ -357,6 +362,9 @@ RC(2,1)                                             RC(2,8)
         default-level = <4>;
         track-remainders;
         reset-remainder-on-reverse;
+        /* ★ 2026-12-09 Windows のときだけ 4 倍 (Windows の行数を 1 にしたので、W の段の進む行数は今までと同じ。案 K、手順 379)。
+         *   W5 なら 1 ノッチ = 4 目盛り → 右 overlay の enc_spread が 1 目盛りずつ間を空けて送る */
+        windows-wheel-scale = <4>;
     };
 
     /*

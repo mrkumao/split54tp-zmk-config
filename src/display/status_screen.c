@@ -175,7 +175,10 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #include <split54tp/tp_calib.h>
 #endif
 #define TP_LINE_CHARS 16      /* TP の行に出せる文字数 (UNSCII 8 は 1 文字 8 ドット × 16 = 128) */
-#define TP_FIX_SHOW_MS 10000 /* TP 復旧の結果を出しておく時間 */
+#define TP_FIX_SHOW_MS 10000 /* TP 復旧の結果を出しておく時間 (★ 2026-12-09 から TP 校正の結果だけ。TP 復旧は下の 2 ページ) */
+/* ★ 2026-12-09 (手順 388) TP 復旧の結果は 2 ページにし、それぞれこの時間ずつ出す (1 ページ目 → 2 ページ目 → 消す)。
+ *   ユーザー: 「写真撮るタイミングが大変なのでもう少し長くしてください。15秒15秒ぐらいで」 */
+#define TP_FIX_PAGE_MS 15000
 /* ★ 2026-12-01 (手順 327) 見回りはあるが、H で読み直さない版 (config/split54tp.conf) → TP 復旧の表示の X を「X-」にする */
 #if defined(CONFIG_SPLIT54TP_LPPS_WATCH_MS) && !IS_ENABLED(CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD)
 #define TP_X_NO_REREAD 1
@@ -372,14 +375,34 @@ static char fix_text[TP_LINE_CHARS + 1];
 static char fix_text2[TP_LINE_CHARS + 1];
 
 #if IS_ENABLED(CONFIG_SPLIT54TP_TP_FIX)
+/* ★ 2026-12-09 (手順 388) TP 復旧の 2 ページ目 (TP_FIX_PAGE_MS たったら fix_text / fix_text2 に移す。fix_mutex で守る) */
+static bool fix_page2_pending;
+static char fix_page2_text[TP_LINE_CHARS + 1];
+static char fix_page2_text2[TP_LINE_CHARS + 1];
+
 static void fix_clear_work_cb(struct k_work *work) {
     k_mutex_lock(&fix_mutex, K_FOREVER);
     fix_active = false;
+    fix_page2_pending = false; /* ★ 2026-12-09 (手順 388) */
     k_mutex_unlock(&fix_mutex);
     status_refresh(NULL);
 }
 
 K_WORK_DELAYABLE_DEFINE(fix_clear_work, fix_clear_work_cb);
+
+/* ★ 2026-12-09 (手順 388) 1 ページ目を TP_FIX_PAGE_MS 出したら、2 ページ目に替える (その間に TP 校正の結果が出ていれば替えない) */
+static void fix_page_work_cb(struct k_work *work) {
+    k_mutex_lock(&fix_mutex, K_FOREVER);
+    if (fix_active && fix_page2_pending) {
+        memcpy(fix_text, fix_page2_text, sizeof(fix_text));
+        memcpy(fix_text2, fix_page2_text2, sizeof(fix_text2));
+    }
+    fix_page2_pending = false;
+    k_mutex_unlock(&fix_mutex);
+    status_refresh(NULL);
+}
+
+K_WORK_DELAYABLE_DEFINE(fix_page_work, fix_page_work_cb);
 
 static char motion_char(int8_t level) { return (level < 0) ? '?' : (level ? 'H' : 'L'); }
 
@@ -467,15 +490,48 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
         snprintf(text2, sizeof(text2), "K%u U%u", k, u);
     }
 
+    /*
+     * ★ 2026-12-09 (手順 388、診断) 2 ページ目。数は 1 ページ目と同じく、前に TP 復旧を押してからの分。
+     * 1 行目の例 "R980 E12 T3": 見回りの H で読み直した回数 R (案 A で続けて読んだ分も入る)・そのうち失敗 E・1 回の最長 T (ms、999 まで)。
+     * 2 行目の例 "u700 c650 s3 m0 f1": 止まっている間に読んだ値を 使った u・前と変わった c・押している値が変わらず使わなかった s・
+     *   大きすぎて使わなかった m・失敗で続けて読むのをやめた f (src/pointing/lpps.c の lpps_stall_poll_use)。
+     *   16 文字に入らなければ、すき間を詰め、それでも入らなければ f を省く。
+     */
+    char p2a[40];
+    char p2b[40];
+
+    snprintf(p2a, sizeof(p2a), "R%u E%u T%u", (unsigned int)MIN(w->high, 9999U), (unsigned int)MIN(w->err, 9999U),
+             (unsigned int)MIN(w->read_max_ms, 999U));
+    {
+        const unsigned int pu = MIN(w->poll_used, 999U);
+        const unsigned int pc = MIN(w->poll_changes, 999U);
+        const unsigned int ps = MIN(w->poll_same_cut, 999U);
+        const unsigned int pm = MIN(w->poll_max_cut, 99U);
+        const unsigned int pf = MIN(w->poll_fail_stop, 99U);
+
+        if (snprintf(p2b, sizeof(p2b), "u%u c%u s%u m%u f%u", pu, pc, ps, pm, pf) > TP_LINE_CHARS &&
+            snprintf(p2b, sizeof(p2b), "u%uc%us%um%uf%u", pu, pc, ps, pm, pf) > TP_LINE_CHARS) {
+            snprintf(p2b, sizeof(p2b), "u%uc%us%um%u", pu, pc, ps, pm);
+        }
+    }
+
     k_mutex_lock(&fix_mutex, K_FOREVER);
     strncpy(fix_text, text, TP_LINE_CHARS);
     fix_text[TP_LINE_CHARS] = '\0';
     strncpy(fix_text2, text2, TP_LINE_CHARS);
     fix_text2[TP_LINE_CHARS] = '\0';
+    /* ★ 2026-12-09 (手順 388) 2 ページ目 (上の行 = 2 行目の段 = fix_text2 の場所に R/E/T、下の行 = fix_text の場所に u/c/s/m/f) */
+    strncpy(fix_page2_text2, p2a, TP_LINE_CHARS);
+    fix_page2_text2[TP_LINE_CHARS] = '\0';
+    strncpy(fix_page2_text, p2b, TP_LINE_CHARS);
+    fix_page2_text[TP_LINE_CHARS] = '\0';
+    fix_page2_pending = true;
     fix_active = true;
     k_mutex_unlock(&fix_mutex);
 
-    k_work_reschedule(&fix_clear_work, K_MSEC(TP_FIX_SHOW_MS));
+    /* ★ 2026-12-09 (手順 388) 1 ページ目 15 秒 → 2 ページ目 15 秒 → 消す (前は 1 ページだけ 10 秒) */
+    k_work_reschedule(&fix_page_work, K_MSEC(TP_FIX_PAGE_MS));
+    k_work_reschedule(&fix_clear_work, K_MSEC(2 * TP_FIX_PAGE_MS));
 }
 #endif /* CONFIG_SPLIT54TP_TP_FIX */
 
@@ -497,9 +553,11 @@ static void calib_store(const struct split54tp_tp_calib_done *c) {
     fix_text[TP_LINE_CHARS] = '\0';
     strncpy(fix_text2, text2, TP_LINE_CHARS);
     fix_text2[TP_LINE_CHARS] = '\0';
+    fix_page2_pending = false; /* ★ 2026-12-09 (手順 388) TP 復旧の 2 ページ目に替えない */
     fix_active = true;
     k_mutex_unlock(&fix_mutex);
 
+    k_work_cancel_delayable(&fix_page_work); /* ★ 2026-12-09 (手順 388) */
     k_work_reschedule(&fix_clear_work, K_MSEC(TP_FIX_SHOW_MS));
 }
 #endif /* TP_CALIB_SHOWN */

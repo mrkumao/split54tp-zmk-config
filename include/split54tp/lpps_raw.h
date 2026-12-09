@@ -59,3 +59,12 @@ void split54tp_lpps_stall_end(uint32_t dur_ms, char kind);
  *   ok = 3 バイトの読み取りが成功した。止まりの終わり方 'h' の判定に使う (src/pointing/lpps_rescue.c)
  */
 void split54tp_lpps_note_reread(bool ok);
+
+/*
+ * ★ 2026-12-09 (手順 388、診断) 止まっている間に読んだ値をどうしたか (src/pointing/lpps.c の lpps_stall_poll_use、変えた所 16)。
+ *   what: 'u' = 使った (lpps_filter に渡した) / 'c' = 値が前と変わった (x・y・z のどれか) /
+ *         's' = 押している値が変わらないので使わなかった / 'm' = 大きすぎて使わなかった /
+ *         'f' = 失敗が続いた・遅い失敗で、続けて読むのをやめた
+ *   src/pointing/lpps_rescue.c が数え、TP 復旧の表示の 2 ページ目に出す。
+ */
+void split54tp_lpps_poll_note(char what);

@@ -157,6 +157,9 @@
  *      危うい所 (未確認): 返る値が本当の力でない (古い・でたらめ) と、勝手に動く・跳ねる。High のときの読み取りは失敗することがあり
  *      (手順 295 で 50 回中 19 回)、1 回で最大約 1 秒 I2C を待つ (キーの読み取りは手順 337 で別の列なので止まらない見込み)。
  *      読みに行く回数が増えることで LPPS の中に何が起きるかは不明。
+ *      ★ 同日 (手順 387・388) 書き込んですぐ 7 秒止まった (K1 r1p0h0 X63 / H G0 S7r P12 N2)。値を使えたかが表示で分からないので、
+ *      使った・変わった・同じで使わない・大きすぎ・失敗でやめた、を数えて (LPPS_POLL_NOTE → src/pointing/lpps_rescue.c)、
+ *      TP 復旧の表示の 2 ページ目に出す (src/display/status_screen.c)。動きは変えていない。
  */
 
 #include <stdint.h>
@@ -385,6 +388,13 @@ static bool lpps_is_ready(const struct device *dev) {
 /* ★ 2026-12-09 (手順 386) 止まっている間に読んだ値を、ドライバの読み取りと同じに使う (lpps_filter は下で定義) */
 static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox, int32_t *oy);
 
+/* ★ 2026-12-09 (手順 388、診断) 止まっている間に読んだ値をどうしたかを数える (src/pointing/lpps_rescue.c。TP 復旧の表示の 2 ページ目) */
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+#define LPPS_POLL_NOTE(what) split54tp_lpps_poll_note(what)
+#else
+#define LPPS_POLL_NOTE(what) do { } while (0)
+#endif
+
 /* 続けて読むのをやめ、覚えた値も捨てる (合図が来てドライバが読めた・見回りが止まった・suspend) */
 static void lpps_stall_poll_reset(struct lpps_data *data) {
     data->poll_fast = false;
@@ -407,6 +417,9 @@ static void lpps_stall_poll_use(struct lpps_data *data, const struct device *dev
             ++data->poll_fails < LPPS_STALL_POLL_FAIL_MAX) {
             return;
         }
+        if (data->poll_fast) {
+            LPPS_POLL_NOTE('f'); /* ★ 2026-12-09 (手順 388) 続けて読んでいたのを、失敗でやめた */
+        }
         data->poll_fast = false;
         data->poll_fails = 0;
         return;
@@ -423,6 +436,7 @@ static void lpps_stall_poll_use(struct lpps_data *data, const struct device *dev
     }
     if (mag > CONFIG_SPLIT54TP_LPPS_STALL_POLL_MAX) {
         /* ふだんの最大 (61〜64) より大きい → 本当の力か疑わしいので使わない */
+        LPPS_POLL_NOTE('m'); /* ★ 2026-12-09 (手順 388) */
         data->poll_fast = false;
         return;
     }
@@ -430,10 +444,14 @@ static void lpps_stall_poll_use(struct lpps_data *data, const struct device *dev
     if (data->poll_have && x == data->poll_x && y == data->poll_y && z == data->poll_z) {
         if (pushed && now - data->poll_same_since >= CONFIG_SPLIT54TP_LPPS_STALL_POLL_SAME_MS) {
             /* 押している値が (z も) 少しも変わらない → 古い値が返り続けているおそれ。使わない (値が変わればまた使う) */
+            LPPS_POLL_NOTE('s'); /* ★ 2026-12-09 (手順 388) */
             data->poll_fast = false;
             return;
         }
     } else {
+        if (data->poll_have) {
+            LPPS_POLL_NOTE('c'); /* ★ 2026-12-09 (手順 388) 前に覚えた値から変わった */
+        }
         data->poll_have = true;
         data->poll_x = x;
         data->poll_y = y;
@@ -446,6 +464,7 @@ static void lpps_stall_poll_use(struct lpps_data *data, const struct device *dev
 #endif
 
     data->poll_fast = true;
+    LPPS_POLL_NOTE('u'); /* ★ 2026-12-09 (手順 388) */
 
     int32_t dx = 0;
     int32_t dy = 0;

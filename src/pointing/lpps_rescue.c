@@ -197,6 +197,36 @@ void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms)
     atomic_max_val(&h_read_max_ms, (atomic_val_t)MIN(dur_ms, 99999U));
 }
 
+/* ★ 2026-12-09 (手順 388、診断) 止まっている間に読んだ値をどうしたか (src/pointing/lpps.c の lpps_stall_poll_use)。
+ *   前に TP 復旧を押してからの分。TP 復旧の表示の 2 ページ目に出す */
+static atomic_t poll_used;      /* u: 使った */
+static atomic_t poll_changes;   /* c: 値が前と変わった */
+static atomic_t poll_same_cut;  /* s: 押している値が変わらないので使わなかった */
+static atomic_t poll_max_cut;   /* m: 大きすぎて使わなかった */
+static atomic_t poll_fail_stop; /* f: 失敗で、続けて読むのをやめた */
+
+void split54tp_lpps_poll_note(char what) {
+    switch (what) {
+    case 'u':
+        atomic_inc(&poll_used);
+        break;
+    case 'c':
+        atomic_inc(&poll_changes);
+        break;
+    case 's':
+        atomic_inc(&poll_same_cut);
+        break;
+    case 'm':
+        atomic_inc(&poll_max_cut);
+        break;
+    case 'f':
+        atomic_inc(&poll_fail_stop);
+        break;
+    default:
+        break;
+    }
+}
+
 /* ★ 2026-11-30 (手順 323) MOTION と関係なく読み直した (見回りの H はドライバから、2 秒の読み直しと TP 復旧はここの split54tp_lpps_reread から) */
 void split54tp_lpps_note_reread(bool ok) {
     if (ok) {
@@ -324,6 +354,12 @@ void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c) {
 
     c->value_max = (uint32_t)atomic_clear(&h_value_max);
     c->read_max_ms = (uint32_t)atomic_clear(&h_read_max_ms);
+    /* ★ 2026-12-09 (手順 388、診断) */
+    c->poll_used = (uint32_t)atomic_clear(&poll_used);
+    c->poll_changes = (uint32_t)atomic_clear(&poll_changes);
+    c->poll_same_cut = (uint32_t)atomic_clear(&poll_same_cut);
+    c->poll_max_cut = (uint32_t)atomic_clear(&poll_max_cut);
+    c->poll_fail_stop = (uint32_t)atomic_clear(&poll_fail_stop);
     c->display_min_ms = (int32_t)atomic_set(&disp_min_ms, -1);
     /* ★ 2026-11-30 (手順 323) G: ドライバが最後に読めてから (TP 復旧は、数を取ってから読み直すので、その読み直しは入らない) */
     c->since_read_ms = atomic_get(&read_known)

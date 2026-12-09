@@ -67,6 +67,13 @@ struct split54tp_lpps_watch_counts {
     char show_end;           /* その終わり方。'*' = 今も止まっている / 'r' 'p' 'h' 'f' 's' / 0 = 止まりがない */
     uint32_t show_p;         /* P: その止まりの直前の値 (生の値の大きさ max(|x|, |y|)) */
     int32_t since_read_ms;   /* G: 数を取った時点で、ドライバが最後に読めてから (ms)。-1 = まだ読めていない */
+    /* ★ 2026-12-09 (手順 388、診断) 止まっている間に読んだ値をどうしたか (src/pointing/lpps.c の「変えた所 16」)。
+     *   TP 復旧の表示の 2 ページ目に、上の high (R)・err (E)・read_max_ms (T) と一緒に出す */
+    uint32_t poll_used;      /* u: 使った */
+    uint32_t poll_changes;   /* c: 値が前と変わった */
+    uint32_t poll_same_cut;  /* s: 押している値が変わらないので使わなかった */
+    uint32_t poll_max_cut;   /* m: 大きすぎて使わなかった */
+    uint32_t poll_fail_stop; /* f: 失敗で、続けて読むのをやめた */
 };
 
 void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c);

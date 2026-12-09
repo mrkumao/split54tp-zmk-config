@@ -188,8 +188,10 @@ static void atomic_max_val(atomic_t *a, atomic_val_t v) {
 
 void split54tp_lpps_watch_low(void) { atomic_inc(&watch_low); }
 
-/* ★ 2026-12-09 (手順 396、診断の版 3) 押している途中 / 離したあとに分けた数。遅い = 1 回に WATCH_SLOW_MS 以上 */
-#define WATCH_SLOW_MS 400
+/* ★ 2026-12-09 (手順 396、診断の版 3) 押している途中 / 離したあとに分けた数。遅い = 1 回に WATCH_SLOW_MS 以上
+ * ★ 2026-12-10 (手順 400、案 N) 400 → 150ms。I2C の待ちの上限を 200ms にしたので、諦めた読み直しは 200〜400ms 台になる
+ *   (config/split54tp.conf の CONFIG_I2C_NRFX_TRANSFER_TIMEOUT)。成功で一番長かった記録は 98ms (手順 389) */
+#define WATCH_SLOW_MS 150
 static atomic_t watch_high_pushed;   /* 押している途中の読み直し */
 static atomic_t watch_err_pushed;    /* そのうち失敗 */
 static atomic_t watch_slow_pushed;   /* そのうち遅い */

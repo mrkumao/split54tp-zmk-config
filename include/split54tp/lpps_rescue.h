@@ -76,6 +76,7 @@ struct split54tp_lpps_watch_counts {
     uint32_t poll_fail_stop; /* f: 失敗で、続けて読むのをやめた */
     /* ★ 2026-12-09 (手順 396、診断の版 3) 見回りの H の読み直しを、押している途中 (止まり) と離したあとに分ける。
      *   遅い = 1 回 (3 バイト + 閉じる 1 バイト) に 400ms 以上 (I2C の 500ms 待ちに 1 回以上かかった見込み)。
+     *   ★ 2026-12-10 (手順 400、案 N) 150ms 以上に変えた (I2C の待ちの上限を 200ms にしたため。src/pointing/lpps_rescue.c の WATCH_SLOW_MS)。
      *   離したあとの回数・失敗は、上の high・err から引けば出る */
     uint32_t high_pushed;    /* p の 1 つ目: 押している途中の読み直しの回数 */
     uint32_t err_pushed;     /* p の 2 つ目: そのうち失敗 */

@@ -531,9 +531,11 @@ static void lpps_watch_work_handler(struct k_work *work) {
         data->low_armed_seen = false;
 
         /* 最後に読めた値が押していた (動かしている途中に止まった) なら REREAD_MS、離していたなら
-         * その 4 倍待つ (手を離したあとは LPPS の読み取りが間遠くなるので、要らない読み直しをしないように) */
+         * その 4 倍待つ (手を離したあとは LPPS の読み取りが間遠くなるので、要らない読み直しをしないように)
+         * ★ 2026-12-10 (手順 400、案 O) 離していたときは別の設定 REREAD_RELEASED_MS (既定 1000 = 前の 250 × 4 と同じ) にした。
+         *   案 L で REREAD_MS を 100 にしたら離したあとも 400ms ごとになり、遅い読み直し (約 1 秒) が増えたため */
         const int64_t reread_ms = data->last_read_active ? CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS
-                                                         : 4 * CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS;
+                                                         : CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_RELEASED_MS;
 #if LPPS_STALL_POLL
         /* ★ 2026-12-09 (手順 386) 続けて読んでいる途中は、間隔を待たずに読む (合図を待っていて High のままのときだけ。
          *   この見回り自体を CONFIG_SPLIT54TP_LPPS_STALL_POLL_MS ごとに入れる = 下の k_work_reschedule_for_queue) */

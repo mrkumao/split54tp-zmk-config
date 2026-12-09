@@ -74,6 +74,13 @@ struct split54tp_lpps_watch_counts {
     uint32_t poll_same_cut;  /* s: 押している値が変わらないので使わなかった */
     uint32_t poll_max_cut;   /* m: 大きすぎて使わなかった */
     uint32_t poll_fail_stop; /* f: 失敗で、続けて読むのをやめた */
+    /* ★ 2026-12-09 (手順 396、診断の版 3) 見回りの H の読み直しを、押している途中 (止まり) と離したあとに分ける。
+     *   遅い = 1 回 (3 バイト + 閉じる 1 バイト) に 400ms 以上 (I2C の 500ms 待ちに 1 回以上かかった見込み)。
+     *   離したあとの回数・失敗は、上の high・err から引けば出る */
+    uint32_t high_pushed;    /* p の 1 つ目: 押している途中の読み直しの回数 */
+    uint32_t err_pushed;     /* p の 2 つ目: そのうち失敗 */
+    uint32_t slow_pushed;    /* p の 3 つ目: そのうち遅い */
+    uint32_t slow_released;  /* r: 離したあとの読み直しのうち遅い */
 };
 
 void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c);

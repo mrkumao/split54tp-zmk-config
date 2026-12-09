@@ -587,8 +587,10 @@ static void lpps_watch_work_handler(struct k_work *work) {
 #endif
                 /* ★ 2026-11-27 (手順 296) 診断: 読めた値 (止まっている間も LPPS が力を測っているか) と、かかった時間
                  *   (2026-10-03 の確かめでは、High のときに話しかけると LPPS が SCL を押さえる = クロックストレッチ) */
+                /* ★ 2026-12-09 (手順 396、診断の版 3) 押している途中の止まりか (last_read_active)、離したあとかも渡す */
                 split54tp_lpps_watch_high(r1 < 0 || r2 < 0, (r1 == 0) ? (int8_t)vals[0] : 0,
-                                          (r1 == 0) ? (int8_t)vals[1] : 0, (uint32_t)(t1 - t0));
+                                          (r1 == 0) ? (int8_t)vals[1] : 0, (uint32_t)(t1 - t0),
+                                          data->last_read_active);
 #endif
 #if LPPS_STALL_POLL
                 /* ★ 2026-12-09 (手順 386、変えた所 16) 読めた値を捨てずに使い、続けて読むかを決める */

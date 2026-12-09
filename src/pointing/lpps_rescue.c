@@ -188,10 +188,30 @@ static void atomic_max_val(atomic_t *a, atomic_val_t v) {
 
 void split54tp_lpps_watch_low(void) { atomic_inc(&watch_low); }
 
-void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms) {
+/* ★ 2026-12-09 (手順 396、診断の版 3) 押している途中 / 離したあとに分けた数。遅い = 1 回に WATCH_SLOW_MS 以上 */
+#define WATCH_SLOW_MS 400
+static atomic_t watch_high_pushed;   /* 押している途中の読み直し */
+static atomic_t watch_err_pushed;    /* そのうち失敗 */
+static atomic_t watch_slow_pushed;   /* そのうち遅い */
+static atomic_t watch_slow_released; /* 離したあとの読み直しのうち遅い */
+
+void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms, bool pushed) {
     atomic_inc(&watch_high);
     if (failed) {
         atomic_inc(&watch_err);
+    }
+    /* ★ 2026-12-09 (手順 396) */
+    const bool slow = dur_ms >= WATCH_SLOW_MS;
+    if (pushed) {
+        atomic_inc(&watch_high_pushed);
+        if (failed) {
+            atomic_inc(&watch_err_pushed);
+        }
+        if (slow) {
+            atomic_inc(&watch_slow_pushed);
+        }
+    } else if (slow) {
+        atomic_inc(&watch_slow_released);
     }
     atomic_max_val(&h_value_max, MAX(abs((int32_t)x), abs((int32_t)y)));
     atomic_max_val(&h_read_max_ms, (atomic_val_t)MIN(dur_ms, 99999U));
@@ -360,6 +380,11 @@ void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c) {
     c->poll_same_cut = (uint32_t)atomic_clear(&poll_same_cut);
     c->poll_max_cut = (uint32_t)atomic_clear(&poll_max_cut);
     c->poll_fail_stop = (uint32_t)atomic_clear(&poll_fail_stop);
+    /* ★ 2026-12-09 (手順 396、診断の版 3) */
+    c->high_pushed = (uint32_t)atomic_clear(&watch_high_pushed);
+    c->err_pushed = (uint32_t)atomic_clear(&watch_err_pushed);
+    c->slow_pushed = (uint32_t)atomic_clear(&watch_slow_pushed);
+    c->slow_released = (uint32_t)atomic_clear(&watch_slow_released);
     c->display_min_ms = (int32_t)atomic_set(&disp_min_ms, -1);
     /* ★ 2026-11-30 (手順 323) G: ドライバが最後に読めてから (TP 復旧は、数を取ってから読み直すので、その読み直しは入らない) */
     c->since_read_ms = atomic_get(&read_known)

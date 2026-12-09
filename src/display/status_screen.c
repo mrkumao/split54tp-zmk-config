@@ -179,6 +179,14 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 /* ★ 2026-12-09 (手順 388) TP 復旧の結果は 2 ページにし、それぞれこの時間ずつ出す (1 ページ目 → 2 ページ目 → 消す)。
  *   ユーザー: 「写真撮るタイミングが大変なのでもう少し長くしてください。15秒15秒ぐらいで」 */
 #define TP_FIX_PAGE_MS 15000
+/* ★ 2026-12-09 (手順 396、診断の版 3) 案 A (止まっている間も読み続ける、src/pointing/lpps.c の「変えた所 16」) が入っている版か。
+ *   入っていれば 2 ページ目の 2 行目に u・c・s・m・f を、入っていなければ (案 L 以降) 読み直しの内訳 p・r を出す */
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD) && defined(CONFIG_SPLIT54TP_LPPS_STALL_POLL_MS) && \
+    (CONFIG_SPLIT54TP_LPPS_STALL_POLL_MS > 0)
+#define TP_SHOW_POLL 1
+#else
+#define TP_SHOW_POLL 0
+#endif
 /* ★ 2026-12-01 (手順 327) 見回りはあるが、H で読み直さない版 (config/split54tp.conf) → TP 復旧の表示の X を「X-」にする */
 #if defined(CONFIG_SPLIT54TP_LPPS_WATCH_MS) && !IS_ENABLED(CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD)
 #define TP_X_NO_REREAD 1
@@ -496,12 +504,16 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
      * 2 行目の例 "u700 c650 s3 m0 f1": 止まっている間に読んだ値を 使った u・前と変わった c・押している値が変わらず使わなかった s・
      *   大きすぎて使わなかった m・失敗で続けて読むのをやめた f (src/pointing/lpps.c の lpps_stall_poll_use)。
      *   16 文字に入らなければ、すき間を詰め、それでも入らなければ f を省く。
+     * ★ 2026-12-09 (手順 396、診断の版 3) 案 A を止めた版 (TP_SHOW_POLL = 0) では、2 行目を読み直しの内訳にする。例 "p52/9/2 r5":
+     *   p = 押している途中 (止まり) の読み直しの 回数/失敗/遅い (1 回 400ms 以上)、r = 離したあとの読み直しのうち遅い。
+     *   離したあとの回数・失敗は、1 行目の R・E から p の分を引けば出る。16 文字に入らなければ、すき間を詰める。
      */
     char p2a[40];
     char p2b[40];
 
     snprintf(p2a, sizeof(p2a), "R%u E%u T%u", (unsigned int)MIN(w->high, 9999U), (unsigned int)MIN(w->err, 9999U),
              (unsigned int)MIN(w->read_max_ms, 999U));
+#if TP_SHOW_POLL
     {
         const unsigned int pu = MIN(w->poll_used, 999U);
         const unsigned int pc = MIN(w->poll_changes, 999U);
@@ -514,6 +526,18 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
             snprintf(p2b, sizeof(p2b), "u%uc%us%um%u", pu, pc, ps, pm);
         }
     }
+#else
+    {
+        const unsigned int hp = MIN(w->high_pushed, 999U);
+        const unsigned int ep = MIN(w->err_pushed, 999U);
+        const unsigned int sp = MIN(w->slow_pushed, 99U);
+        const unsigned int sr = MIN(w->slow_released, 99U);
+
+        if (snprintf(p2b, sizeof(p2b), "p%u/%u/%u r%u", hp, ep, sp, sr) > TP_LINE_CHARS) {
+            snprintf(p2b, sizeof(p2b), "p%u/%u/%ur%u", hp, ep, sp, sr);
+        }
+    }
+#endif
 
     k_mutex_lock(&fix_mutex, K_FOREVER);
     strncpy(fix_text, text, TP_LINE_CHARS);

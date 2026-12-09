@@ -99,6 +99,33 @@ config SPLIT54TP_LPPS_WATCH_HIGH_REREAD
     default y
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-09 (手順 386、案 A。試し) 止まっている間も読みに行き、読めた値を使う (src/pointing/lpps.c の「変えた所 16」)。
+#   見回りの H で読み直した値を捨てずに使い、そのあとはこの間隔 (ミリ秒) で読み続ける。0 = 前と同じ (値は捨てる)。
+#   既定 7 = ふだん動かしている間の読み取り (1 秒に約 140 回) と同じ間隔 (値は読み取り 1 回ごとに送るので、間隔が違うと速さが変わる)。
+#   実機 (手順 385): 1 秒以上の止まり 5 回はどれも押したまま LPPS が自分で戻り (最長 7 秒台)、止まっている間の読み直しでは値が返っていた。
+#   やめるときは config/split54tp.conf に CONFIG_SPLIT54TP_LPPS_STALL_POLL_MS=0 を書く
+config SPLIT54TP_LPPS_STALL_POLL_MS
+    int "LPPS: during a stall (MOTION stays high), keep reading at this interval and use the values (ms, 0 = off)"
+    default 7
+    range 0 100
+    depends on SPLIT54TP_LPPS_WATCH_HIGH_REREAD
+
+# 止まっている間に読んだ値のうち、|x| か |y| がこれを超えるものは使わない (ふだんの最大は 61〜64。手順 209・232。
+#   止まっている間の読み直しでは 127 が返ったこともある = 手順 319・321。本当の力かは不明)
+config SPLIT54TP_LPPS_STALL_POLL_MAX
+    int "LPPS: during a stall, do not use a read whose |x| or |y| is above this"
+    default 80
+    range 1 127
+    depends on SPLIT54TP_LPPS_WATCH_HIGH_REREAD
+
+# 止まっている間に読んだ「押している値」(引く量を超える) が、この時間 (ミリ秒) 少しも変わらなければ使わない
+#   (古い値が返り続けていると、離しても動き続けるため。値が変われば、また使う)。0 = 見ない
+config SPLIT54TP_LPPS_STALL_POLL_SAME_MS
+    int "LPPS: during a stall, stop using a pushed value that has not changed for this long (ms, 0 = no check)"
+    default 300
+    range 0 10000
+    depends on SPLIT54TP_LPPS_WATCH_HIGH_REREAD
+
 # ★ 2026-12-02 (手順 337、根本対策 B) LPPS の I2C を使う作業 (ドライバの読み取りと校正の書き込み・見回り・2 秒の読み直し・TP 復旧) を、
 #   system work queue ではなく LPPS 専用の work queue (スレッド 1 本、src/pointing/lpps_wq.c) で行う。
 #   LPPS が SCL を押さえると、I2C は 1 回の転送で最大 500ms (CONFIG_I2C_NRFX_TRANSFER_TIMEOUT) 待ち、読み取り 1 回で最大約 1 秒になる (手順 319)。

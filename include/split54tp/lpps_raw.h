@@ -57,6 +57,24 @@ void split54tp_lpps_stall_begin(int64_t start_ms, uint8_t p);
 void split54tp_lpps_stall_end(uint32_t dur_ms, char kind);
 
 /*
+ * ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まり (src/pointing/lpps.c の「変えた所 17」)。
+ *   指を離していたあとに押したのに LPPS が合図を出さず、MOTION が High のときの読み直しで押している値が読めた。
+ *   begin の start_ms = 見つけた時刻。end の dur_ms = 見つけてからの長さ、kind = 'p' / 'r' / 'f' / 's' (上と同じ)、
+ *   'n' = 読み直しで離している値が読めた (LPPS は最後まで合図を出さなかった) / 'z' = 見つけてから 30 秒たった。
+ *   'h' (成功した読み直しの直後) は、上と同じく lpps_rescue.c が決める。
+ *   src/pointing/lpps_rescue.c が数え、TP 復旧の表示の 1 ページ目 2 行目の Q に出す。
+ */
+void split54tp_lpps_qstall_begin(int64_t start_ms);
+void split54tp_lpps_qstall_end(uint32_t dur_ms, char kind);
+
+/*
+ * ★ 2026-12-10 (手順 406、変えた所 17) 2 秒ごとの自動の読み直し (src/pointing/lpps_rescue.c) が、MOTION が High のときに
+ *   3 バイトを読めたら呼ぶ。ドライバ (src/pointing/lpps.c) が、押している値かを見て動かし始めの止まりを始める。
+ *   LPPS 専用の列 (split54tp_lpps_work_q()) から呼ぶこと (ドライバの値を触るため)。
+ */
+void split54tp_lpps_seen_while_high(int8_t x, int8_t y);
+
+/*
  * ★ 2026-11-30 (手順 323) LPPS を MOTION と関係なく読み直した (見回りの H・2 秒の読み直し・TP 復旧)。
  *   ok = 3 バイトの読み取りが成功した。止まりの終わり方 'h' の判定に使う (src/pointing/lpps_rescue.c)
  */

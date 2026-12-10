@@ -19,6 +19,8 @@ struct split54tp_lpps_reread_result {
     int8_t motion_after;  /* 読み取りのあと (check_after が false なら -1) */
     int16_t read_ret;     /* 3 バイトの読み取りの結果 (0 = 成功、負 = エラー番号) */
     int16_t close_ret;    /* バスを閉じる 1 バイトの読み取りの結果 */
+    int8_t x;             /* ★ 2026-12-10 (手順 406) 3 バイトで読めた値 (read_ret が 0 のときだけ意味がある) */
+    int8_t y;
 };
 
 /* check_after = true なら、読み取りのあと少し待ってから MOTION をもう一度読む (表示用) */
@@ -82,6 +84,11 @@ struct split54tp_lpps_watch_counts {
     uint32_t err_pushed;     /* p の 2 つ目: そのうち失敗 */
     uint32_t slow_pushed;    /* p の 3 つ目: そのうち遅い */
     uint32_t slow_released;  /* r: 離したあとの読み直しのうち遅い */
+    /* ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まり (src/pointing/lpps.c の「変えた所 17」)。
+     *   TP 復旧の表示の 1 ページ目 2 行目に Q として出す (前の U の場所。U は数えているが表示しない) */
+    uint32_t q_stalls;       /* Q の 1 つ目: 見つけた数 */
+    uint32_t q_show_ms;      /* Q の 2 つ目: 長さ (見つけてから)。今も続いていればその長さ、でなければ閉じたものの最長 */
+    char q_show_end;         /* その終わり方。'*' = 今も続いている / 'p' 'r' 'h' 'f' 's' 'n' 'z' / 0 = ない */
 };
 
 void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c);

@@ -470,11 +470,24 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
      *   K = 1 秒以上の止まり (閉じたもの) の数 / U = そのうち止まる直前の値 P が 100 以上だった数 /
      *   r・p・h (と、あれば f・s) = K の終わり方の内訳 / X = 見回りの読み直しで読めた値の大きさの最大 (入れば。読み直さない版は「X-」、手順 327)。
      *   16 文字に入らなければ X、U の順に省く。
+     * ★ 2026-12-10 (手順 406、診断の版 4) U の場所に Q を出す (U は手順 323 からずっと 0。数えるのは続ける)。例 "K1 Q2/4p r0p1h0 X63":
+     *   Q = 動かし始めの止まり (src/pointing/lpps.c の「変えた所 17」) の 見つけた数/長さ (秒、見つけてから) と終わり方。
+     *   長さと終わり方は、今続いていればその長さと「*」、でなければ閉じたものの最長。見つけていなければ「Q0」だけ。
+     *   終わり方: p = 押していて LPPS が合図を出し直した / r = 離していた / h = 成功した読み直しの直後 / f = 読み取りの失敗 /
+     *   s = suspend / n = 読み直しで離している値が読めた (最後まで合図なし) / z = 30 秒たった。
+     *   16 文字に入らなければ X、終わり方の内訳 (r・p・h) の順に省く。
      */
     char text2[40];
     char ends[32];
     unsigned int k = MIN(w->long_stalls, 99U);
-    unsigned int u = MIN(w->long_hard, 99U);
+    /* ★ 2026-12-10 (手順 406) U (w->long_hard) は表示しない。代わりに Q */
+    char qstr[16];
+    if (w->q_stalls == 0 && w->q_show_end == 0) {
+        snprintf(qstr, sizeof(qstr), "0");
+    } else {
+        snprintf(qstr, sizeof(qstr), "%u/%u%c", (unsigned int)MIN(w->q_stalls, 99U),
+                 (unsigned int)MIN(w->q_show_ms / 1000U, 99U), w->q_show_end ? w->q_show_end : '-');
+    }
     unsigned int xv = MIN(w->value_max, 999U);
     /* ★ 2026-12-01 (手順 327) 見回りの H の読み直しを止めた版 (CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD=n) は、
      *   読み直さないので X は無い → 「X-」を出す (書き込んだ版の見分けにも使う) */
@@ -492,10 +505,10 @@ static void fix_store(const struct split54tp_tp_fix_done *f) {
     if (w->long_end_s > 0 && len > 0 && len < (int)sizeof(ends)) {
         snprintf(ends + len, sizeof(ends) - len, "s%u", (unsigned int)MIN(w->long_end_s, 99U));
     }
-    if (snprintf(text2, sizeof(text2), "K%u U%u %s X%s", k, u, ends, xstr) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "K%u U%u %s", k, u, ends) > TP_LINE_CHARS &&
-        snprintf(text2, sizeof(text2), "K%u %s", k, ends) > TP_LINE_CHARS) {
-        snprintf(text2, sizeof(text2), "K%u U%u", k, u);
+    /* ★ 2026-12-10 (手順 406) U → Q。省く順は X → r・p・h */
+    if (snprintf(text2, sizeof(text2), "K%u Q%s %s X%s", k, qstr, ends, xstr) > TP_LINE_CHARS &&
+        snprintf(text2, sizeof(text2), "K%u Q%s %s", k, qstr, ends) > TP_LINE_CHARS) {
+        snprintf(text2, sizeof(text2), "K%u Q%s", k, qstr);
     }
 
     /*

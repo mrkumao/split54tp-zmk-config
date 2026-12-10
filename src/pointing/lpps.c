@@ -160,6 +160,26 @@
  *      ★ 同日 (手順 387・388) 書き込んですぐ 7 秒止まった (K1 r1p0h0 X63 / H G0 S7r P12 N2)。値を使えたかが表示で分からないので、
  *      使った・変わった・同じで使わない・大きすぎ・失敗でやめた、を数えて (LPPS_POLL_NOTE → src/pointing/lpps_rescue.c)、
  *      TP 復旧の表示の 2 ページ目に出す (src/display/status_screen.c)。動きは変えていない。
+ *
+ * ★ 2026-12-10 変えた所 (手順 406。診断の版 4 と案 Q = 手順 404・405)
+ *  17. 動かし始めの止まりを数え (lpps_start_stall_seen)、見つけたら短い間隔で読み直す。CONFIG_SPLIT54TP_LPPS_START_STALL = n なら前と同じ。
+ *      ユーザー (手順 404・405): 右で 4〜5 秒止まったのに、その間を含む数が K0・S0p だった。「動かし始めから動かなかったように思います」
+ *      「キーは打てた」。11. の止まりは、最後に読めた値が押していたとき (last_read_active) だけ数えるので、指を離していたあとに
+ *      押し始めて LPPS が最初から合図を出さないと数えない (見回りも、最後に押してから 5 秒で止まる)。
+ *      見回りの離したあとの読み直し (10. の H、CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_RELEASED_MS ごと) と、2 秒ごとの自動の読み直し
+ *      (src/pointing/lpps_rescue.c の keepalive → split54tp_lpps_seen_while_high) で、MOTION が High なのに押している値
+ *      (lpps_filter と同じく基準を引いた力の大きさが引く量を超え、|x| と |y| が CONFIG_SPLIT54TP_LPPS_START_STALL_MAX 以下) が
+ *      読めたら、「動かし始めの止まり」を始める (診断の版 4)。終わりは:
+ *        ・ドライバが読めた ('p' = 押していた / 'r' = 離していた。成功した読み直しから 50ms 以内なら lpps_rescue.c が 'h' にする)
+ *        ・ドライバの読み取りが失敗した ('f')・PM の suspend ('s')
+ *        ・読み直しで離している値が読めた ('n' = LPPS は最後まで合図を出さなかった)
+ *        ・見つけてから LPPS_START_STALL_GIVEUP_MS (30 秒) たった ('z'。古い押している値が返り続けるとき、長さが延び続けないように)
+ *      長さは見つけてからなので、本当の止まりより短い (押し始めから見つけるまで、最大で 1 秒か 2 秒)。
+ *      案 Q: 見つけたら CONFIG_SPLIT54TP_LPPS_START_STALL_FAST_MS (既定 5 秒) の間、押している途中の止まりと同じ間隔
+ *      (CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS、今は 100ms) で読み直す (見回りが止まっていれば動かす)。読んだ値は捨てる。
+ *      この読み直しは、診断の版 3 の数では「押している途中」(p) に入れる。0 なら数えるだけ。
+ *      押している途中の止まりは、読み直しを 250 → 100ms にしたら最長 6〜9 秒台 → 1 秒台になった (手順 394・399・402)。
+ *      ただし読み直しの直後に戻ったことはなく (h0)、効く仕組みは不明。動かし始めの止まりにも効くかは不明。
  */
 
 #include <stdint.h>
@@ -209,6 +229,15 @@ LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
 #define LPPS_STALL_POLL 0
 #endif
 
+/* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まりを数える (診断の版 4)・見つけたら短い間隔で読み直す (案 Q)。見回り (10.) があるときだけ */
+#if LPPS_WATCH && IS_ENABLED(CONFIG_SPLIT54TP_LPPS_START_STALL)
+#define LPPS_START_STALL 1
+/* 見つけてからこれより長く開いたままなら閉じる ('z')。LPPS が古い押している値を返し続け、合図も出さないとき、長さが延び続けないように */
+#define LPPS_START_STALL_GIVEUP_MS 30000
+#else
+#define LPPS_START_STALL 0
+#endif
+
 struct lpps_config {
     struct i2c_dt_spec i2c;
     struct gpio_dt_spec irq_gpio;
@@ -252,6 +281,13 @@ struct lpps_data {
     int64_t stall_start_ms;
     /* ★ 2026-11-30 (手順 323、診断の版 2) 最後に読めた生の値の大きさ max(|x|, |y|)。止まりの直前の値 P として渡す */
     uint8_t last_mag;
+#endif
+#if LPPS_START_STALL
+    /* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まり。ドライバの列 (LPPS_WQ) だけが触る
+     *   (2 秒ごとの自動の読み直しも同じ列。PM の suspend は、ドライバの作業が終わるのを待ってから触る) */
+    bool q_open;          /* 動かし始めの止まりの途中 (見つけてから、ドライバが読むまで) */
+    int64_t q_start_ms;   /* 見つけた時刻 */
+    int64_t q_fast_until; /* 案 Q: この時刻まで、押している途中の止まりと同じ間隔で読み直す */
 #endif
 #if LPPS_STALL_POLL
     /* ★ 2026-12-09 (手順 386、変えた所 16) 止まっている間に読んで使う。どれもドライバの列 (LPPS_WQ) だけが触る */
@@ -476,6 +512,87 @@ static void lpps_stall_poll_use(struct lpps_data *data, const struct device *dev
 }
 #endif /* LPPS_STALL_POLL */
 
+#if LPPS_START_STALL
+static uint64_t lpps_isqrt(uint64_t v); /* 下で定義 */
+
+/* ★ 2026-12-10 (手順 406、変えた所 17) 2 秒ごとの自動の読み直しから呼ぶため、ドライバの値の場所を覚える (lpps_init で入れる。LPPS は 1 台) */
+static struct lpps_data *lpps_start_stall_data;
+
+/*
+ * ★ 2026-12-10 (手順 406、変えた所 17) 読み直しで読めた値が、押しているか。lpps_filter と同じく、基準を引いた力の大きさが引く量を超えるか。
+ *   1 = 押している / 0 = 離している / -1 = |x| か |y| が CONFIG_SPLIT54TP_LPPS_START_STALL_MAX を超える (疑わしいので使わない)
+ */
+static int lpps_start_stall_judge(const struct lpps_data *data, int8_t x, int8_t y) {
+    if (MAX(abs((int32_t)x), abs((int32_t)y)) > CONFIG_SPLIT54TP_LPPS_START_STALL_MAX) {
+        return -1;
+    }
+    /* lpps_filter と同じ計算 (基準は 65536 倍、力の大きさは 256 倍) */
+    const int32_t qx = ((int32_t)x * 65536 - data->base_x) / 256;
+    const int32_t qy = ((int32_t)y * 65536 - data->base_y) / 256;
+    const int32_t m8 = (int32_t)lpps_isqrt((uint64_t)((int64_t)qx * qx + (int64_t)qy * qy));
+
+    return (m8 > CONFIG_SPLIT54TP_LPPS_DEAD_ZONE * 256) ? 1 : 0;
+}
+
+/* 案 Q: 今、押している途中の止まりと同じ間隔で読み直す時間の中か */
+static bool lpps_start_stall_fast(const struct lpps_data *data, int64_t now) {
+    return data->q_open && now < data->q_fast_until;
+}
+
+/* 動かし始めの止まりの途中なら閉じて、長さ (見つけてから) と終わり方を lpps_rescue.c へ渡す。kind は先頭の説明の 17. */
+static void lpps_start_stall_close(struct lpps_data *data, char kind) {
+    if (!data->q_open) {
+        return;
+    }
+    data->q_open = false;
+    data->q_fast_until = 0;
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+    split54tp_lpps_qstall_end((uint32_t)(k_uptime_get() - data->q_start_ms), kind);
+#else
+    ARG_UNUSED(kind);
+#endif
+}
+
+/*
+ * ★ 2026-12-10 (手順 406、変えた所 17) MOTION が High のときの読み直し (見回りの離したあと・2 秒ごとの自動) で 3 バイトが読めた。
+ *   押している値なら、動かし始めの止まりを始める。その途中で離している値が読めたら閉じる ('n')。
+ *   押している途中の止まり (last_read_active・in_stall) は 11. の数え方で数えるので、ここでは見ない。
+ */
+static void lpps_start_stall_seen(struct lpps_data *data, int8_t x, int8_t y, int64_t now) {
+    if (data->last_read_active || data->in_stall) {
+        return;
+    }
+    const int judge = lpps_start_stall_judge(data, x, y);
+
+    if (data->q_open) {
+        if (judge == 0) {
+            lpps_start_stall_close(data, 'n'); /* 離したのに、LPPS は最後まで合図を出さなかった */
+        } else if (now - data->q_start_ms >= LPPS_START_STALL_GIVEUP_MS) {
+            lpps_start_stall_close(data, 'z');
+        }
+        return;
+    }
+    if (judge != 1) {
+        return;
+    }
+    data->q_open = true;
+    data->q_start_ms = now;
+#if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
+    split54tp_lpps_qstall_begin(now);
+#endif
+    LOG_DBG("start stall: read %d %d (pushed) while MOTION is high", x, y);
+#if CONFIG_SPLIT54TP_LPPS_START_STALL_FAST_MS > 0
+    /* 案 Q: 押している途中の止まりと同じ間隔で読み直す。見回りが止まっていたら動かす (lpps_watch_note_active と同じ) */
+    data->q_fast_until = now + CONFIG_SPLIT54TP_LPPS_START_STALL_FAST_MS;
+    if (!data->watching) {
+        data->watching = true;
+        data->low_armed_seen = false;
+        k_work_reschedule_for_queue(LPPS_WQ, &data->watch_work, K_MSEC(CONFIG_SPLIT54TP_LPPS_WATCH_MS));
+    }
+#endif
+}
+#endif /* LPPS_START_STALL */
+
 #if LPPS_WATCH
 /*
  * ★ 2026-11-27 (手順 293) 使っている間の見回り (先頭の説明の「変えた所 10」)。ドライバの列で動く
@@ -500,7 +617,12 @@ static void lpps_watch_work_handler(struct k_work *work) {
         return;
     }
 
-    if (now - data->active_ms > CONFIG_SPLIT54TP_LPPS_WATCH_WINDOW_MS) {
+    if (now - data->active_ms > CONFIG_SPLIT54TP_LPPS_WATCH_WINDOW_MS
+#if LPPS_START_STALL
+        /* ★ 2026-12-10 (手順 406、案 Q) 動かし始めの止まりを見つけたあと CONFIG_SPLIT54TP_LPPS_START_STALL_FAST_MS の間は続ける */
+        && !lpps_start_stall_fast(data, now)
+#endif
+    ) {
         /* しばらく押していない → 見回りを止める (置いている間は見回らない) */
         data->watching = false;
         data->low_armed_seen = false;
@@ -533,9 +655,15 @@ static void lpps_watch_work_handler(struct k_work *work) {
         /* 最後に読めた値が押していた (動かしている途中に止まった) なら REREAD_MS、離していたなら
          * その 4 倍待つ (手を離したあとは LPPS の読み取りが間遠くなるので、要らない読み直しをしないように)
          * ★ 2026-12-10 (手順 400、案 O) 離していたときは別の設定 REREAD_RELEASED_MS (既定 1000 = 前の 250 × 4 と同じ) にした。
-         *   案 L で REREAD_MS を 100 にしたら離したあとも 400ms ごとになり、遅い読み直し (約 1 秒) が増えたため */
-        const int64_t reread_ms = data->last_read_active ? CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS
-                                                         : CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_RELEASED_MS;
+         *   案 L で REREAD_MS を 100 にしたら離したあとも 400ms ごとになり、遅い読み直し (約 1 秒) が増えたため
+         * ★ 2026-12-10 (手順 406、案 Q) 動かし始めの止まりを見つけたあと (q_fast) も、押している途中と同じ REREAD_MS にする */
+#if LPPS_START_STALL
+        const bool q_fast = lpps_start_stall_fast(data, now);
+#else
+        const bool q_fast = false;
+#endif
+        const int64_t reread_ms = (data->last_read_active || q_fast) ? CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_MS
+                                                                     : CONFIG_SPLIT54TP_LPPS_WATCH_REREAD_RELEASED_MS;
 #if LPPS_STALL_POLL
         /* ★ 2026-12-09 (手順 386) 続けて読んでいる途中は、間隔を待たずに読む (合図を待っていて High のままのときだけ。
          *   この見回り自体を CONFIG_SPLIT54TP_LPPS_STALL_POLL_MS ごとに入れる = 下の k_work_reschedule_for_queue) */
@@ -589,10 +717,17 @@ static void lpps_watch_work_handler(struct k_work *work) {
 #endif
                 /* ★ 2026-11-27 (手順 296) 診断: 読めた値 (止まっている間も LPPS が力を測っているか) と、かかった時間
                  *   (2026-10-03 の確かめでは、High のときに話しかけると LPPS が SCL を押さえる = クロックストレッチ) */
-                /* ★ 2026-12-09 (手順 396、診断の版 3) 押している途中の止まりか (last_read_active)、離したあとかも渡す */
+                /* ★ 2026-12-09 (手順 396、診断の版 3) 押している途中の止まりか (last_read_active)、離したあとかも渡す
+                 * ★ 2026-12-10 (手順 406、案 Q) 動かし始めの止まりを見つけたあとの読み直し (q_fast) も「押している途中」に入れる */
                 split54tp_lpps_watch_high(r1 < 0 || r2 < 0, (r1 == 0) ? (int8_t)vals[0] : 0,
                                           (r1 == 0) ? (int8_t)vals[1] : 0, (uint32_t)(t1 - t0),
-                                          data->last_read_active);
+                                          data->last_read_active || q_fast);
+#endif
+#if LPPS_START_STALL
+                /* ★ 2026-12-10 (手順 406、変えた所 17) 離したあとの読み直しで押している値が読めたら、動かし始めの止まり */
+                if (r1 == 0) {
+                    lpps_start_stall_seen(data, (int8_t)vals[0], (int8_t)vals[1], t1);
+                }
 #endif
 #if LPPS_STALL_POLL
                 /* ★ 2026-12-09 (手順 386、変えた所 16) 読めた値を捨てずに使い、続けて読むかを決める */
@@ -848,6 +983,9 @@ static void lpps_motion_work_handler(struct k_work *work) {
 #if LPPS_WATCH
         lpps_watch_stall_close(data, 'f'); /* ★ 2026-11-30 (手順 323) 止まりのあと最初の読み取りが失敗した */
 #endif
+#if LPPS_START_STALL
+        lpps_start_stall_close(data, 'f'); /* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まりも同じ */
+#endif
         lpps_interrupt_enable_when_inactive(data);
         return;
     }
@@ -883,6 +1021,10 @@ static void lpps_motion_work_handler(struct k_work *work) {
 #if LPPS_WATCH
     /* ★ 2026-11-30 (手順 323) 止まりのあと最初に読めた。lpps_filter が決めた「押していた / 離していた」で終わり方を分ける */
     lpps_watch_stall_close(data, data->last_read_active ? 'p' : 'r');
+#endif
+#if LPPS_START_STALL
+    /* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まりのあと最初に読めた。同じく押していた / 離していたで分ける */
+    lpps_start_stall_close(data, data->last_read_active ? 'p' : 'r');
 #endif
 
     lpps_interrupt_enable_when_inactive(data);
@@ -929,6 +1071,9 @@ static int lpps_init(const struct device *dev) {
     }
 
     data->dev = dev;
+#if LPPS_START_STALL
+    lpps_start_stall_data = data; /* ★ 2026-12-10 (手順 406、変えた所 17) 2 秒ごとの自動の読み直しから使う */
+#endif
 
     k_work_init(&data->motion_work, lpps_motion_work_handler);
     k_work_init_delayable(&data->irq_reenable_work, lpps_irq_reenable_work_handler);
@@ -1021,6 +1166,9 @@ static int lpps_pm_action(const struct device *dev, enum pm_device_action action
         /* ★ 2026-11-27 (手順 296) 止まりの途中なら閉じる。★ 2026-11-30 (手順 323) 終わり方 s */
         lpps_watch_stall_close(data, 's');
 #endif
+#if LPPS_START_STALL
+        lpps_start_stall_close(data, 's'); /* ★ 2026-12-10 (手順 406、変えた所 17) */
+#endif
         if (gpio_is_ready_dt(&cfg->irq_gpio)) {
             ret = lpps_interrupt_configure(dev, GPIO_INT_DISABLE);
             atomic_set(&data->armed, 0); /* ★ 2026-11-27 */
@@ -1102,5 +1250,25 @@ static int lpps_pm_action(const struct device *dev, enum pm_device_action action
                           POST_KERNEL, CONFIG_INPUT_INIT_PRIORITY, NULL);
 
 DT_INST_FOREACH_STATUS_OKAY(LPPS_INIT)
+
+/*
+ * ★ 2026-12-10 (手順 406、変えた所 17) 2 秒ごとの自動の読み直し (src/pointing/lpps_rescue.c の keepalive) が、MOTION が High のときに
+ *   3 バイトを読めたら呼ぶ (lpps_raw.h)。押している値なら、動かし始めの止まりを始める (lpps_start_stall_seen)。
+ *   呼ぶのは LPPS 専用の列 (ドライバの読み取り・見回りと同じ列 = split54tp_lpps_work_q()) なので、ドライバの値を触ってよい。
+ *   CONFIG_SPLIT54TP_LPPS_START_STALL = n (または見回りが無い) なら何もしない。
+ */
+void split54tp_lpps_seen_while_high(int8_t x, int8_t y) {
+#if LPPS_START_STALL
+    struct lpps_data *data = lpps_start_stall_data;
+
+    if (data == NULL || atomic_get(&data->suspended)) {
+        return;
+    }
+    lpps_start_stall_seen(data, x, y, k_uptime_get());
+#else
+    ARG_UNUSED(x);
+    ARG_UNUSED(y);
+#endif
+}
 
 #endif // DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)

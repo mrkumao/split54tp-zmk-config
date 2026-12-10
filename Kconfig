@@ -99,6 +99,34 @@ config SPLIT54TP_LPPS_WATCH_REREAD_RELEASED_MS
     range 50 10000
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まりを数える (src/pointing/lpps.c の「変えた所 17」)。
+#   指を離していたあとに押し始めても LPPS が合図 (MOTION) を出さないと、今までの数え方 (最後に読んだ値が押していたときだけ) では数えなかった。
+#   ユーザー (手順 404・405): 4〜5 秒止まったのに K0・S0p。「動かし始めから動かなかったように思います」。
+#   見回りの離したあとの読み直し (1 秒ごと) と、2 秒ごとの自動の読み直し (lpps_rescue.c) で、MOTION が High なのに
+#   押している値 (基準を引いて引く量を超える) が読めたら「動かし始めの止まり」として数え、次にドライバが読むまでの長さを測る。
+#   TP 復旧の表示の 1 ページ目 2 行目に Q として出す (前の U の場所)。n = 数えない (前と同じ)
+config SPLIT54TP_LPPS_START_STALL
+    bool "LPPS: count a push that LPPS did not signal (MOTION stayed high after the stick was released)"
+    default y
+    depends on SPLIT54TP_LPPS
+
+# ★ 2026-12-10 (手順 406、案 Q) 動かし始めの止まりを見つけたら、この時間 (ミリ秒) の間は、押している途中の止まりと同じ間隔
+#   (SPLIT54TP_LPPS_WATCH_REREAD_MS) で読み直す。読んだ値は捨てる (見間違えてもカーソルは動かない)。0 = 数えるだけ (版 4 だけ)。
+#   押している途中の止まりは、読み直しを 250 → 100ms にしたら最長 6〜9 秒台 → 1 秒台になった (手順 394・399・402。効く仕組みは不明)
+config SPLIT54TP_LPPS_START_STALL_FAST_MS
+    int "LPPS: after finding a start stall, read again at the pushed interval for this long (ms, 0 = only count)"
+    default 5000
+    range 0 60000
+    depends on SPLIT54TP_LPPS_START_STALL
+
+# 動かし始めの止まりの判定で、|x| か |y| がこれを超える読み取りは使わない (ふだんの最大は 61〜64。止まっている間の読み直しでは
+#   100 以上・127 も返った = 手順 319・321・404。本当の力か疑わしい)
+config SPLIT54TP_LPPS_START_STALL_MAX
+    int "LPPS: when looking for a start stall, ignore a read whose |x| or |y| is above this"
+    default 80
+    range 1 127
+    depends on SPLIT54TP_LPPS_START_STALL
+
 # ★ 2026-12-01 見回りの H で、実際に読み直すか (y = 前と同じ)。n = 読み直さず、止まりを数えるだけ。
 #   実機 (手順 319・321・325): 1 秒以上の止まり 4 回のどれも、読み直し (見回り・2 秒・TP 復旧) の直後には戻らなかった。
 #   High のときの読み直しは、失敗すると 1 回で最大約 1 秒 I2C と system work queue を止める。読み直しが止まりを長くしているかを

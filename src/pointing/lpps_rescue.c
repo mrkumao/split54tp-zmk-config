@@ -84,6 +84,8 @@ void split54tp_lpps_reread(struct split54tp_lpps_reread_result *r, bool check_af
     uint8_t buf[3] = {0};
 
     r->motion_after = -1;
+    r->x = 0; /* ★ 2026-12-10 (手順 406) */
+    r->y = 0;
     if (!i2c_is_ready_dt(&lpps_i2c) || !gpio_is_ready_dt(&lpps_motion)) {
         r->motion_before = -1;
         r->read_ret = -ENODEV;
@@ -93,6 +95,11 @@ void split54tp_lpps_reread(struct split54tp_lpps_reread_result *r, bool check_af
 
     r->motion_before = read_motion();
     r->read_ret = (int16_t)i2c_read_dt(&lpps_i2c, buf, sizeof(buf));
+    if (r->read_ret == 0) {
+        /* ★ 2026-12-10 (手順 406) 読めた値を返す (閉じる 1 バイトの読み取りで buf[0] が上書きされる前に) */
+        r->x = (int8_t)buf[0];
+        r->y = (int8_t)buf[1];
+    }
     r->close_ret = (int16_t)i2c_read_dt(&lpps_i2c, buf, 1);
     split54tp_lpps_note_reread(r->read_ret == 0); /* ★ 2026-11-30 (手順 323) 止まりの終わり方 h の判定 */
     if (check_after) {
@@ -169,6 +176,15 @@ static struct {
     uint32_t on_start; /* その始まり (k_uptime_get_32) */
     uint8_t on_p;      /* その直前の値 */
 } stall;
+
+/* ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まり (src/pointing/lpps.c の「変えた所 17」)。上と同じ stall_lock で守る */
+static struct {
+    uint32_t n;        /* Q: 見つけた数 */
+    uint32_t max_ms;   /* 閉じたものの最長 (見つけてから) */
+    char max_end;      /* その終わり方 (0 = 閉じたものがない) */
+    bool on;           /* 今続いている */
+    uint32_t on_start; /* 見つけた時刻 (k_uptime_get_32) */
+} qstall;
 
 static atomic_t reread_ok_ms;    /* 最後に読み直し (MOTION と関係なく読む) が成功した時刻 (k_uptime_get_32) */
 static atomic_t reread_ok_known; /* reread_ok_ms が入っている (1) */
@@ -322,6 +338,33 @@ void split54tp_lpps_stall_end(uint32_t dur_ms, char kind) {
     k_spin_unlock(&stall_lock, key);
 }
 
+/* ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まりを見つけた (src/pointing/lpps.c の lpps_start_stall_seen) */
+void split54tp_lpps_qstall_begin(int64_t start_ms) {
+    k_spinlock_key_t key = k_spin_lock(&stall_lock);
+
+    qstall.n++;
+    qstall.on = true;
+    qstall.on_start = (uint32_t)start_ms;
+    k_spin_unlock(&stall_lock, key);
+}
+
+/* ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まりが終わった。kind は lpps_raw.h。'r' / 'p' は split54tp_lpps_stall_end と同じく 'h' にすることがある */
+void split54tp_lpps_qstall_end(uint32_t dur_ms, char kind) {
+    if ((kind == 'r' || kind == 'p') && atomic_get(&reread_ok_known) &&
+        k_uptime_get_32() - (uint32_t)atomic_get(&reread_ok_ms) <= STALL_REVIVE_MS) {
+        kind = 'h';
+    }
+
+    k_spinlock_key_t key = k_spin_lock(&stall_lock);
+
+    qstall.on = false;
+    if (qstall.max_end == 0 || dur_ms > qstall.max_ms) {
+        qstall.max_ms = dur_ms;
+        qstall.max_end = kind;
+    }
+    k_spin_unlock(&stall_lock, key);
+}
+
 /* OLED へ書いた (src/display/status_screen.c の描き直し・1 分ごとの全部の書き直し、画面の消灯・点灯) */
 void split54tp_display_note_write(void) {
     atomic_set(&last_disp_ms, (atomic_val_t)k_uptime_get_32());
@@ -372,6 +415,18 @@ void split54tp_lpps_take_watch_counts(struct split54tp_lpps_watch_counts *c) {
     stall.long_n = 0;
     stall.long_hard = 0;
     stall.long_r = stall.long_p = stall.long_h = stall.long_f = stall.long_s = 0;
+    /* ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まり。今続いているもの (on) は閉じない (S と同じ扱い) */
+    c->q_stalls = qstall.n;
+    if (qstall.on) {
+        c->q_show_ms = now - qstall.on_start;
+        c->q_show_end = '*';
+    } else {
+        c->q_show_ms = qstall.max_ms;
+        c->q_show_end = qstall.max_end;
+    }
+    qstall.n = 0;
+    qstall.max_ms = 0;
+    qstall.max_end = 0;
     k_spin_unlock(&stall_lock, key);
 
     c->value_max = (uint32_t)atomic_clear(&h_value_max);
@@ -447,6 +502,11 @@ static void keepalive_work_cb(struct k_work *work) {
     /* ★ 2026-11-18 Low (「読んで」) なのにドライバが読んでいなかった = 止まっていたのを、この読み直しで戻した見込み */
     if (r.motion_before == 0) {
         atomic_inc(&keepalive_low);
+    }
+    /* ★ 2026-12-10 (手順 406、診断の版 4) MOTION が High なのに押している値が読めたら、動かし始めの止まり (ドライバが判定する。
+     *   src/pointing/lpps.c の「変えた所 17」)。ここも LPPS 専用の列なので、ドライバの値を触ってよい */
+    if (r.motion_before == 1 && r.read_ret == 0) {
+        split54tp_lpps_seen_while_high(r.x, r.y);
     }
 
     k_work_reschedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, K_MSEC(KEEPALIVE_MS));

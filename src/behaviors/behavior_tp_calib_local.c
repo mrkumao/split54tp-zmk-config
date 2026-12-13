@@ -52,6 +52,7 @@
 #include <zmk/behavior.h>
 #include <split54tp/tp_calib.h>
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 lpps_request_write とドライバからの口 */
+#include <split54tp/tplog.h>    /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -110,6 +111,7 @@ K_WORK_DELAYABLE_DEFINE(calib_timeout_work, calib_timeout_cb);
  *   (前は「頼んだあとの読み取りの値が来たら」で判断していたが、ドライバが小さな値を知らせなくなったため)。
  */
 void split54tp_lpps_calib_written(int ret) {
+    split54tp_tplog_calib(true, ret); /* ★ 2026-12-13 (手順 440) TP の記録 */
     if (!atomic_cas(&state, ST_REQUESTED, ST_IDLE)) {
         /* "CAL wait!" のあとに予約が行われた、など。表示はせず、ログだけ残す */
         LOG_WRN("TP calib: written while not waiting (ret %d)", ret);
@@ -171,6 +173,7 @@ static int on_tp_calib_pressed(struct zmk_behavior_binding *binding,
         return ZMK_BEHAVIOR_OPAQUE;
     }
 
+    split54tp_tplog_calib(false, 0); /* ★ 2026-12-13 (手順 440) TP の記録 */
     atomic_set(&seen, 0);
     atomic_set(&peak, 0);
     atomic_set(&watch_from, (atomic_val_t)(k_uptime_get_32() + CALIB_SETTLE_MS));

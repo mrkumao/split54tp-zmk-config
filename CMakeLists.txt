@@ -23,6 +23,8 @@ target_sources_ifdef(CONFIG_SPLIT54TP_TP_FIX app PRIVATE src/display/activity_co
 
 # ★ 2026-11-11 LPPS の読み直し (TP 復旧のキーが使う) と、止まったときの自動の読み直し。LPPS がある半身で左右とも
 target_sources_ifdef(CONFIG_SPLIT54TP_LPPS_RESCUE app PRIVATE src/pointing/lpps_rescue.c)
+# ★ 2026-12-13 TP の記録。本体に記録して、USB で Mac から読み出す (keyboard-project/docs/rev7-修正計画.md 手順 440)
+target_sources_ifdef(CONFIG_SPLIT54TP_TPLOG app PRIVATE src/pointing/tplog.c)
 
 # 自作の宣言 (include/split54tp/)。★ 2026-11-09 左の画面でも使うので左右とも
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)

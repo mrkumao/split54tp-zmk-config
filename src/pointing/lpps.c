@@ -198,6 +198,7 @@
 
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 */
 #include <split54tp/lpps_wq.h>  /* ★ 2026-12-02 (手順 337) */
+#include <split54tp/tplog.h>    /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
 
 LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
 
@@ -299,7 +300,20 @@ struct lpps_data {
     int8_t poll_z;
     int64_t poll_same_since; /* その値になった時刻 */
 #endif
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    /* ★ 2026-12-13 (手順 440) TP の記録 (src/pointing/tplog.c) に渡す。lpps_filter で計算した力の大きさ (256 倍) と、
+     *   motion_work を入れた所 (SPLIT54TP_TPLOG_SRC_*。割り込みの中でも入れるので atomic) */
+    int32_t tplog_m8;
+    atomic_t tplog_src;
+#endif
 };
+
+/* ★ 2026-12-13 (手順 440) motion_work を入れる所で、読み取りの元を記録用に覚える */
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+#define LPPS_TPLOG_SRC(data, c) atomic_set(&(data)->tplog_src, (atomic_val_t)(c))
+#else
+#define LPPS_TPLOG_SRC(data, c) do { } while (0)
+#endif
 
 static int lpps_i2c_read_reg(const struct device *dev, uint8_t reg, uint8_t *data, uint8_t len) {
     const struct lpps_config *cfg = dev->config;
@@ -386,6 +400,7 @@ static void lpps_irq_reenable_work_handler(struct k_work *work) {
             split54tp_lpps_stuck_read();
 #endif
             /* 割り込みは切ったまま。読み取りの最後で、また lpps_interrupt_enable_when_inactive に来る */
+            LPPS_TPLOG_SRC(data, SPLIT54TP_TPLOG_SRC_STUCK); /* ★ 2026-12-13 (手順 440) */
             k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
             return;
         }
@@ -641,6 +656,7 @@ static void lpps_watch_work_handler(struct k_work *work) {
             data->low_armed_seen = false;
             k_work_cancel_delayable(&data->irq_reenable_work);
             lpps_interrupt_disable(dev);
+            LPPS_TPLOG_SRC(data, SPLIT54TP_TPLOG_SRC_WATCH); /* ★ 2026-12-13 (手順 440) */
             k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
 #if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
             split54tp_lpps_watch_low();
@@ -838,6 +854,9 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
     const int32_t dz8 = dz * 256;
     /* |qx|, |qy| ≤ 256 × 256 なので、2 乗の和は 64 ビットで */
     const int32_t m8 = (int32_t)lpps_isqrt((uint64_t)((int64_t)qx * qx + (int64_t)qy * qy));
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    data->tplog_m8 = m8; /* ★ 2026-12-13 (手順 440) 記録用 */
+#endif
 
     /* 基準からの力が小さいときだけ、基準を今の値へ寄せる (ゆっくりしたずれを追いかける)
      * ★ 2026-12-08 (手順 374) 離している (引く量以下) ときだけ。最後に引く量を超えてから LPPS_BASE_HOLD_MS たつまでは寄せない。
@@ -969,7 +988,15 @@ static void lpps_motion_work_handler(struct k_work *work) {
     data->last_io_ms = k_uptime_get();
     /* ★ 2026-11-30 (手順 323) 止まりを閉じるのは、読んだ結果を見てから (下の lpps_watch_stall_close) に移した */
 #endif
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    /* ★ 2026-12-13 (手順 440) TP の記録: 読み始めた時刻・読み取り (3 バイト) にかかった時間・読み取りの元 */
+    const uint32_t tplog_t0 = k_uptime_get_32();
+    const char tplog_src = (char)atomic_set(&data->tplog_src, 0);
+#endif
     ret = i2c_read_dt(&cfg->i2c, transfer_bytes, sizeof(transfer_bytes));
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    const uint32_t tplog_io_ms = k_uptime_get_32() - tplog_t0;
+#endif
     LOG_DBG("I2C read: data=%02X %02X %02X", transfer_bytes[0], transfer_bytes[1],
             transfer_bytes[2]);
     int8_t x = (int8_t)transfer_bytes[0];
@@ -985,6 +1012,9 @@ static void lpps_motion_work_handler(struct k_work *work) {
 #endif
 #if LPPS_START_STALL
         lpps_start_stall_close(data, 'f'); /* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まりも同じ */
+#endif
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+        split54tp_tplog_read_fail(tplog_t0, tplog_io_ms, tplog_src, ret); /* ★ 2026-12-13 (手順 440) */
 #endif
         lpps_interrupt_enable_when_inactive(data);
         return;
@@ -1013,9 +1043,15 @@ static void lpps_motion_work_handler(struct k_work *work) {
     data->last_mag = (uint8_t)MAX(abs((int32_t)x), abs((int32_t)y));
 #endif
 
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    bool tplog_reported = false; /* ★ 2026-12-13 (手順 440) */
+#endif
     if (lpps_filter(data, x, y, &dx, &dy)) {
         input_report_rel(dev, INPUT_REL_X, dx, false, K_FOREVER);
         input_report_rel(dev, INPUT_REL_Y, dy, true, K_FOREVER);
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+        tplog_reported = true;
+#endif
     }
 
 #if LPPS_WATCH
@@ -1025,6 +1061,11 @@ static void lpps_motion_work_handler(struct k_work *work) {
 #if LPPS_START_STALL
     /* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まりのあと最初に読めた。同じく押していた / 離していたで分ける */
     lpps_start_stall_close(data, data->last_read_active ? 'p' : 'r');
+#endif
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    /* ★ 2026-12-13 (手順 440) TP の記録 (時刻は読み始め。上の知らせが待たされても、読んだ時刻で数える) */
+    split54tp_tplog_read_ok(tplog_t0, tplog_io_ms, tplog_src, x, y, data->tplog_m8, tplog_reported,
+                            data->base_x, data->base_y);
 #endif
 
     lpps_interrupt_enable_when_inactive(data);
@@ -1057,6 +1098,7 @@ static void lpps_motion_handler(const struct device *gpio_dev, struct gpio_callb
     if (atomic_get(&data->suspended)) {
         return; /* ★ 2026-12-02 (手順 337) suspend の途中。割り込みを切るだけで、読ませない */
     }
+    LPPS_TPLOG_SRC(data, SPLIT54TP_TPLOG_SRC_IRQ); /* ★ 2026-12-13 (手順 440) */
     k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
 }
 

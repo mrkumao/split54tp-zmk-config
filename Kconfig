@@ -211,6 +211,41 @@ config SPLIT54TP_RIGHT_OLED_QUIET
     default n
     depends on ZMK_DISPLAY
 
+# ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 440) TP の記録 (src/pointing/tplog.c)。
+#   動き始め・動きの終わり・押している途中の止まり・遅い読み取り・TP 復旧などを本体に記録し、残すものは設定の領域
+#   (フラッシュ) に保存する。左を USB で Mac につなぎ、keyboard-project/docs/tplog_read.py で読み出す。
+#   LPPS を読む回数は増やさない。今は左の .conf (boards/shields/split54tp/split54tp_left.conf) だけで y。
+#   USB のシリアルはボードの CDC ACM (zephyr,console) を使う。右は ZMK Studio の分もあるので、右で使うときは確かめ直す。
+config SPLIT54TP_TPLOG
+    bool "TP log stored on the device, read over USB serial"
+    default n
+    depends on SPLIT54TP_LPPS && SETTINGS && USB_DEVICE_STACK && USB_CDC_ACM && UART_INTERRUPT_DRIVEN
+
+# 動き始めの最初の値 (基準を引いた力の大きさ) がこれ以上なら、その動きを残す。ふだんの値は読み出したときの分け方 (#HF) で見る
+config SPLIT54TP_TPLOG_BIG
+    int "TP log: keep a movement whose first value is at least this"
+    default 20
+    depends on SPLIT54TP_TPLOG
+
+# 残したものを保存する間隔 (分)。変わっていなければ書かない。TP 復旧を押したときと深い眠りの直前は、すぐ保存する
+config SPLIT54TP_TPLOG_SAVE_MIN
+    int "TP log: save interval (minutes)"
+    default 5
+    range 1 60
+    depends on SPLIT54TP_TPLOG
+
+# TP 復旧を押したとき、その前の記録をこの件数まで残す
+config SPLIT54TP_TPLOG_FIX_CONTEXT
+    int "TP log: records kept from before a TP fix press"
+    default 40
+    range 0 64
+    depends on SPLIT54TP_TPLOG
+
+config SPLIT54TP_TPLOG_STACK
+    int "TP log: thread stack size"
+    default 2048
+    depends on SPLIT54TP_TPLOG
+
 # ★ 2026-11-11 LPPS の読み直し (src/pointing/lpps_rescue.c)。LPPS がある半身で左右とも
 # ★ 2026-11-14 depends on を LPPS → SPLIT54TP_LPPS に
 config SPLIT54TP_LPPS_RESCUE

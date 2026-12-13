@@ -32,6 +32,7 @@
 #include <split54tp/lpps_rescue.h>
 #include <split54tp/lpps_wq.h> /* ★ 2026-12-02 (手順 337) */
 #include <split54tp/tp_fix.h>
+#include <split54tp/tplog.h> /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -68,6 +69,7 @@ static void tp_fix_work_cb(struct k_work *work) {
     split54tp_lpps_take_stuck_counts(&stuck, &low); /* ★ 2026-11-18 R / A (手順 232) */
     split54tp_lpps_take_watch_counts(&wc); /* ★ 2026-11-27 L / H / E (手順 293)、診断の数 (手順 296) */
     split54tp_lpps_reread(&rr, true);
+    split54tp_tplog_fix(&rr); /* ★ 2026-12-13 (手順 440) TP の記録: 押した前後を本体に残し、すぐ保存する */
 
     LOG_INF("TP fix: motion %d -> %d, read %d, close %d, events zero %u move %u max %u",
             rr.motion_before, rr.motion_after, rr.read_ret, rr.close_ret, (unsigned int)zero,

@@ -64,6 +64,7 @@
 #include <split54tp/lpps_rescue.h>
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 */
 #include <split54tp/lpps_wq.h>  /* ★ 2026-12-02 (手順 337) */
+#include <split54tp/tplog.h>    /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -336,6 +337,7 @@ void split54tp_lpps_stall_end(uint32_t dur_ms, char kind) {
         }
     }
     k_spin_unlock(&stall_lock, key);
+    split54tp_tplog_stall(dur_ms, kind, p); /* ★ 2026-12-13 (手順 440) TP の記録 */
 }
 
 /* ★ 2026-12-10 (手順 406、診断の版 4) 動かし始めの止まりを見つけた (src/pointing/lpps.c の lpps_start_stall_seen) */
@@ -369,6 +371,7 @@ void split54tp_lpps_qstall_end(uint32_t dur_ms, char kind) {
 void split54tp_display_note_write(void) {
     atomic_set(&last_disp_ms, (atomic_val_t)k_uptime_get_32());
     atomic_set(&disp_known, 1);
+    split54tp_tplog_disp(); /* ★ 2026-12-13 (手順 440) TP の記録 (動き始めと OLED への書き込みの近さ) */
 }
 
 void split54tp_lpps_take_stuck_counts(uint32_t *stuck, uint32_t *low) {

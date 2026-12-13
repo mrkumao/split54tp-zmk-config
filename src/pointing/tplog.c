@@ -1,0 +1,871 @@
+/*
+ * ★ 2026-12-13 TP の記録 (keyboard-project/docs/rev7-修正計画.md 手順 440)
+ *
+ * 目的: 左の TP が「動かそうとしても最初から動かない」止まり (手順 433・437・438) の中身を、本体に記録して残す。
+ *   ふだんはケーブルなしで使い、左を USB で Mac につないだときに読み出す (Mac の keyboard-project/docs/tplog_read.py)。
+ *   LPPS を読む回数は増やさない (ドライバがふだん読んだ結果を受けるだけ。試し A・B の条件は変わらない)。
+ *
+ * 記録するもの (1 件 24 バイト。時刻は起動からの ms = k_uptime_get_32。キーボードには時計がない):
+ *   S 動き始め   止まっていた状態から、最初に引く量を超えた読み取り。
+ *                前の動きの終わりからの間・最初の値 (基準を引いた力 / 生の値)・直前に押したこの側のキーとの間・
+ *                知らせ始めるまでの時間・その直前に引く量以下の読み取りが続いた時間と回数・OLED に書いてからの間・
+ *                基準の大きさ・読み取りの元 (割り込み / Low のまま / 見回り)
+ *   E 動きの終わり 引く量以下の読み取り (離した) か、1 秒以上読み取りがなかったあとの次の動き始め。
+ *                長さ・知らせた回数・読み取りの回数・最大の値・読み取りの間の最長・途中で押したキーの数・失敗した読み取りの数
+ *   K 動いている途中にこの側のキーを押した (1 つの動きで 8 回まで)
+ *   T 押している途中の止まり (src/pointing/lpps_rescue.c が数えるもの。OLED の TP 復旧の S・K と同じ)
+ *   L 遅い (20ms 以上) か失敗した読み取り
+ *   F TP 復旧のキー / C TP 校正のキー / W 校正を書いた結果 / B 起動 / Z 深い眠りに入る直前
+ *
+ * しまう所:
+ *   ・本体のメモリ (RAM) に直近 256 件。電源が入っている間だけ (眠り・電源を切ると消える)。
+ *   ・残すもの (下の「残す」) は、本体の設定の領域 (フラッシュ。ZMK の設定と同じ NVS) にも 160 件まで入れ、
+ *     変わったときだけ CONFIG_SPLIT54TP_TPLOG_SAVE_MIN 分ごと・TP 復旧を押したとき・深い眠りの直前に保存する。
+ *     電源スイッチで切ると、最後の保存のあとの分は消える。
+ *   残す: 最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上 / 知らせ始めるまで 100ms 以上 / 直前に引く量以下の読み取りが 300ms 以上続いた /
+ *         動きの途中で読み取りが 100ms 以上空いた / 読み取りの失敗 / T・L・F・C・W・B・Z。
+ *         TP 復旧を押すと、その前の RAM の記録 (CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT 件) も残す (止まったあとに押すと、前後が残る)。
+ *   ほかに、動き始めの最初の値と、知らせ始めるまでの時間の分け方ごとの数 (全部の動き始め) も保存する。
+ *
+ * 読み出し: USB のシリアル (ボードの CDC ACM = zephyr,console。左を USB につなぐと /dev/cu.usbmodem… が出る) に
+ *   「tplog」と 1 行送ると、全部を文字で返す (#TPLOG で始まり #END で終わる)。「tplog clear」で保存した分を消す。
+ *   USB がつながっている間だけ 0.1 秒ごとに受け取りを見る (電池のときは見ない)。
+ */
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/uart.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/sys/util.h>
+
+#include <nrfx.h>
+
+#include <zmk/activity.h>
+#include <zmk/event_manager.h>
+#include <zmk/events/activity_state_changed.h>
+#include <zmk/events/position_state_changed.h>
+#include <zmk/events/usb_conn_state_changed.h>
+#include <zmk/usb.h>
+
+#include <split54tp/lpps_rescue.h>
+#include <split54tp/tplog.h>
+
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
+
+#define TPLOG_UART_NODE DT_CHOSEN(zephyr_console)
+BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
+             "TP log: zephyr,console must be the board's USB CDC ACM serial");
+
+#define TPLOG_VER 1
+#define RAM_N 256
+#define KEEP_N 160
+#define BLOCK_RECS 16
+#define KEEP_BLOCKS (KEEP_N / BLOCK_RECS)
+#define SPLIT_MS 1000      /* 動いている途中でも、これより長く読み取りがなく、次が押している値なら別の動きにする */
+#define SLOW_READ_MS 20    /* 読み取り (3 バイト) にこれ以上かかったら L */
+#define NOTE_DELAY_MS 100  /* 知らせ始めるまでがこれ以上なら残す */
+#define NOTE_GAP_MS 100    /* 動きの途中で読み取りがこれ以上空いたら残す */
+#define NOTE_PRE_MS 300    /* 直前に引く量以下の読み取りがこれ以上続いたら残す */
+#define PRE_LINK_MS 500    /* 引く量以下の読み取りが、この間より近ければ「続いている」とみなす */
+#define KEYS_PER_SESSION 8
+#define NONE16 0xFFFF      /* 「ない」または 65.535 秒以上 */
+
+BUILD_ASSERT(KEEP_N % BLOCK_RECS == 0, "KEEP_N must be a multiple of BLOCK_RECS");
+BUILD_ASSERT(KEEP_BLOCKS <= 32, "dirty_blocks is 32 bits");
+
+struct tplog_rec {
+    uint32_t t;    /* 起動からの ms */
+    uint16_t boot; /* 起動の番号 (保存する。起動のたびに 1 増える) */
+    uint8_t type;  /* 'S' 'E' … (本体に残すときに前後の記録として写したものは 0x80 を足す) */
+    uint8_t b;
+    uint16_t v[8];
+};
+BUILD_ASSERT(sizeof(struct tplog_rec) == 24, "record size");
+
+#define BLOCK_BYTES (BLOCK_RECS * sizeof(struct tplog_rec))
+
+struct tplog_meta {
+    uint16_t ver;
+    uint16_t boot;
+    uint16_t head;  /* 次に入れる位置 */
+    uint16_t count; /* 入っている数 */
+    uint32_t total; /* 今までに入れた数 */
+    uint32_t sessions;
+    uint32_t hist_first[16];
+    uint32_t hist_delay[8];
+};
+
+static const uint8_t first_edges[16] = {0, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 32, 40, 48, 64, 96};
+static const uint16_t delay_edges[8] = {0, 10, 20, 30, 50, 100, 200, 500};
+
+static struct k_spinlock lock;
+
+static struct tplog_rec ram[RAM_N];
+static uint8_t ram_kept[RAM_N]; /* 1 = 本体に残す方にも入れた */
+static uint32_t ram_total;      /* 今までに入れた数 (位置 = ram_total % RAM_N) */
+
+static struct tplog_rec keep[KEEP_N];
+static struct tplog_meta meta;
+static uint32_t dirty_blocks;
+static bool meta_dirty;
+static bool loaded;
+static uint16_t cur_boot;
+
+/* 今の動き (ドライバの列だけが進める。キーの受け口は keys を数えるだけ。どちらも lock の中) */
+static struct {
+    bool on;
+    bool start_out;  /* S を出した */
+    bool keep;       /* この動きを残す */
+    bool start_kept; /* S を残す方に入れた */
+    uint32_t start_idx;
+    uint32_t t_first;
+    uint32_t t_last_active;
+    uint32_t t_last_read;
+    uint32_t t_last_report;
+    bool reported_any;
+    uint16_t reports;
+    uint16_t active_reads;
+    uint16_t max_gap;
+    uint16_t fails;
+    uint8_t max_mag;
+    uint8_t keys;
+    uint8_t base10;
+    struct tplog_rec start;
+} s;
+
+static bool prev_end_known;
+static uint32_t t_prev_end;
+static bool pre_on;
+static uint32_t pre_first;
+static uint32_t pre_last;
+static uint16_t pre_n;
+static uint8_t pre_max10;
+static bool key_known;
+static uint32_t last_key_ms;
+static uint8_t last_key_pos;
+static bool disp_known;
+static uint32_t last_disp_ms;
+static bool read_known;
+static uint32_t last_read_ms;
+
+static K_SEM_DEFINE(wake, 0, 1);
+static atomic_t save_req;
+static K_MUTEX_DEFINE(save_mutex);
+
+static inline uint16_t cap16(uint32_t v) { return v > 0xFFFE ? NONE16 : (uint16_t)v; }
+
+static inline uint16_t since16(bool known, uint32_t then, uint32_t now) {
+    return known ? cap16(now - then) : NONE16;
+}
+
+static uint8_t base_mag10(int32_t bx, int32_t by) {
+    const int64_t ax = (bx < 0) ? -(int64_t)bx : (int64_t)bx;
+    const int64_t ay = (by < 0) ? -(int64_t)by : (int64_t)by;
+    const int64_t m = MAX(ax, ay);
+
+    return (uint8_t)MIN(m * 10 / 65536, 255);
+}
+
+static void request_save(void) {
+    atomic_set(&save_req, 1);
+    k_sem_give(&wake);
+}
+
+/* ---------------------------------------------------------------- 入れる (どれも lock の中で呼ぶ) */
+
+static void keep_locked(const struct tplog_rec *r) {
+    keep[meta.head] = *r;
+    dirty_blocks |= BIT(meta.head / BLOCK_RECS);
+    meta.head = (meta.head + 1) % KEEP_N;
+    if (meta.count < KEEP_N) {
+        meta.count++;
+    }
+    meta.total++;
+    meta_dirty = true;
+}
+
+/* RAM に入れ、残すものは残す方にも入れる。入れた番号 (ram_total の値) を返す */
+static uint32_t push_locked(struct tplog_rec *r, bool keepit) {
+    const uint32_t n = ram_total;
+    const uint32_t i = n % RAM_N;
+
+    r->boot = cur_boot;
+    ram[i] = *r;
+    ram_kept[i] = 0;
+    ram_total++;
+    if (keepit && loaded) {
+        keep_locked(r);
+        ram_kept[i] = 1;
+    }
+    return n;
+}
+
+/* 前に RAM に入れた記録 (番号 n) を、残す方にも入れる (まだ RAM にあって、入れていなければ) */
+static void keep_old_locked(uint32_t n, const struct tplog_rec *copy) {
+    if (!loaded) {
+        return;
+    }
+    if (ram_total - n <= RAM_N) {
+        const uint32_t i = n % RAM_N;
+
+        if (ram_kept[i]) {
+            return;
+        }
+        ram_kept[i] = 1;
+    }
+    keep_locked(copy);
+}
+
+static void pre_note_locked(uint32_t t, int32_t m8) {
+    if (!pre_on || t - pre_last > PRE_LINK_MS) {
+        pre_on = true;
+        pre_first = t;
+        pre_n = 0;
+        pre_max10 = 0;
+    }
+    pre_last = t;
+    if (pre_n < 0xFFFF) {
+        pre_n++;
+    }
+    pre_max10 = MAX(pre_max10, (uint8_t)MIN(MAX(m8, 0) * 10 / 256, 255));
+}
+
+static void start_out_locked(uint32_t t) {
+    const uint32_t d = t - s.t_first;
+    size_t k = 0;
+
+    s.start.v[3] = cap16(d);
+    if (d >= NOTE_DELAY_MS) {
+        s.keep = true;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(delay_edges); i++) {
+        if (d >= delay_edges[i]) {
+            k = i;
+        }
+    }
+    meta.hist_delay[k]++;
+    meta_dirty = true;
+    s.start_out = true;
+    s.start_idx = push_locked(&s.start, s.keep);
+    s.start_kept = s.keep && loaded;
+}
+
+static void end_locked(char kind) {
+    if (!s.on) {
+        return;
+    }
+    if (!s.start_out) {
+        /* 一度も知らせなかった (引く量を超えたのが CONFIG_SPLIT54TP_LPPS_START_READS 回続かなかった) */
+        s.start.v[3] = NONE16;
+        s.start_out = true;
+        s.start_idx = push_locked(&s.start, s.keep);
+        s.start_kept = s.keep && loaded;
+    }
+
+    struct tplog_rec e = {0};
+
+    e.t = s.t_last_active;
+    e.type = 'E';
+    e.b = (uint8_t)kind;
+    e.v[0] = cap16(s.t_last_active - s.t_first);
+    e.v[1] = s.reports;
+    e.v[2] = s.active_reads;
+    e.v[3] = s.max_mag;
+    e.v[4] = s.max_gap;
+    e.v[5] = s.keys;
+    e.v[6] = s.fails;
+    e.v[7] = s.base10;
+
+    const bool keepit = s.keep || s.max_gap >= NOTE_GAP_MS || s.fails > 0;
+
+    if (keepit && !s.start_kept) {
+        keep_old_locked(s.start_idx, &s.start);
+        s.start_kept = true;
+    }
+    push_locked(&e, keepit);
+    t_prev_end = s.t_last_active;
+    prev_end_known = true;
+    s.on = false;
+}
+
+static void begin_locked(uint32_t t, char src, uint8_t mag, uint8_t raw, uint8_t base10,
+                         bool reported) {
+    memset(&s, 0, sizeof(s));
+    s.on = true;
+    s.t_first = t;
+    s.t_last_active = t;
+    s.t_last_read = t;
+    s.active_reads = 1;
+    s.max_mag = mag;
+    s.base10 = base10;
+
+    struct tplog_rec *r = &s.start;
+    const bool pre = pre_on && t - pre_last <= PRE_LINK_MS;
+
+    r->t = t;
+    r->type = 'S';
+    r->b = key_known ? last_key_pos : 0xFF;
+    r->v[0] = since16(prev_end_known, t_prev_end, t);
+    r->v[1] = (uint16_t)(((uint16_t)raw << 8) | mag);
+    r->v[2] = since16(key_known, last_key_ms, t);
+    r->v[3] = NONE16; /* 知らせ始めるまで (start_out_locked で入れる) */
+    r->v[4] = pre ? cap16(t - pre_first) : 0;
+    r->v[5] = pre ? (uint16_t)((MIN(pre_n, 255) << 8) | pre_max10) : 0;
+    r->v[6] = since16(disp_known, last_disp_ms, t);
+    r->v[7] = (uint16_t)(((uint16_t)(uint8_t)src << 8) | base10);
+    pre_on = false;
+    s.keep = mag >= CONFIG_SPLIT54TP_TPLOG_BIG || r->v[4] >= NOTE_PRE_MS;
+
+    size_t k = 0;
+
+    for (size_t i = 0; i < ARRAY_SIZE(first_edges); i++) {
+        if (mag >= first_edges[i]) {
+            k = i;
+        }
+    }
+    meta.hist_first[k]++;
+    meta.sessions++;
+    meta_dirty = true;
+
+    if (reported) {
+        s.reports = 1;
+        s.reported_any = true;
+        s.t_last_report = t;
+        start_out_locked(t);
+    }
+}
+
+/* ---------------------------------------------------------------- ドライバから (LPPS 専用の列) */
+
+static void slow_locked(uint32_t t, uint32_t io_ms, char src, int ret) {
+    struct tplog_rec r = {0};
+
+    r.t = t;
+    r.type = 'L';
+    r.b = (uint8_t)src;
+    r.v[0] = cap16(io_ms);
+    r.v[1] = (uint16_t)(int16_t)ret;
+    r.v[2] = s.on ? 1 : 0;
+    push_locked(&r, true);
+}
+
+void split54tp_tplog_read_ok(uint32_t t, uint32_t io_ms, char src, int8_t x, int8_t y, int32_t m8,
+                             bool reported, int32_t bx, int32_t by) {
+    const bool active = m8 > CONFIG_SPLIT54TP_LPPS_DEAD_ZONE * 256;
+    const uint8_t mag = (uint8_t)MIN(MAX(m8, 0) / 256, 255);
+    const uint8_t raw = (uint8_t)MIN(MAX(abs((int)x), abs((int)y)), 255);
+    const uint8_t base10 = base_mag10(bx, by);
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    if (io_ms >= SLOW_READ_MS) {
+        slow_locked(t, io_ms, src, 0);
+    }
+    if (s.on && active && t - s.t_last_active > SPLIT_MS) {
+        end_locked('t'); /* 押していた値のあと、長く読み取りがなかった。次の押している値から別の動き */
+    }
+    if (s.on) {
+        const uint32_t gap = t - s.t_last_read;
+
+        if (gap > s.max_gap) {
+            s.max_gap = cap16(gap);
+        }
+        s.t_last_read = t;
+        s.base10 = base10;
+        if (active) {
+            if (s.active_reads < 0xFFFF) {
+                s.active_reads++;
+            }
+            s.t_last_active = t;
+            s.max_mag = MAX(s.max_mag, mag);
+            if (reported) {
+                if (s.reports < 0xFFFF) {
+                    s.reports++;
+                }
+                s.reported_any = true;
+                s.t_last_report = t;
+                if (!s.start_out) {
+                    start_out_locked(t);
+                }
+            }
+        } else {
+            end_locked('r');
+            pre_note_locked(t, m8);
+        }
+    } else if (active) {
+        begin_locked(t, src, mag, raw, base10, reported);
+    } else {
+        pre_note_locked(t, m8);
+    }
+    read_known = true;
+    last_read_ms = t;
+    k_spin_unlock(&lock, key);
+}
+
+void split54tp_tplog_read_fail(uint32_t t, uint32_t io_ms, char src, int ret) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    slow_locked(t, io_ms, src, ret);
+    if (s.on) {
+        if (s.fails < 0xFFFF) {
+            s.fails++;
+        }
+        s.keep = true;
+    }
+    k_spin_unlock(&lock, key);
+}
+
+void split54tp_tplog_stall(uint32_t dur_ms, char kind, uint8_t p) {
+    const uint32_t now = k_uptime_get_32();
+    struct tplog_rec r = {0};
+
+    r.t = now - dur_ms; /* 止まりの始まり */
+    r.type = 'T';
+    r.b = (uint8_t)kind;
+    r.v[0] = cap16(dur_ms);
+    r.v[1] = cap16(dur_ms / 1000);
+    r.v[2] = p;
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    push_locked(&r, true);
+    if (s.on) {
+        s.keep = true;
+    }
+    k_spin_unlock(&lock, key);
+}
+
+void split54tp_tplog_disp(void) {
+    const uint32_t now = k_uptime_get_32();
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    disp_known = true;
+    last_disp_ms = now;
+    k_spin_unlock(&lock, key);
+}
+
+void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *rr) {
+    const uint32_t now = k_uptime_get_32();
+    struct tplog_rec r = {0};
+
+    r.t = now;
+    r.type = 'F';
+    r.v[0] = (uint16_t)(int16_t)rr->motion_before;
+    r.v[1] = (uint16_t)rr->read_ret;
+    r.v[2] = (uint16_t)(int16_t)rr->x;
+    r.v[3] = (uint16_t)(int16_t)rr->y;
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    r.v[4] = since16(read_known, last_read_ms, now);
+    r.v[5] = s.on ? 1 : 0;
+    r.v[6] = since16(key_known, last_key_ms, now);
+    if (loaded) {
+        /* 前後の記録: RAM の最後の CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT 件のうち、まだ残していないもの */
+        const uint32_t n = MIN(MIN(ram_total, (uint32_t)RAM_N), (uint32_t)CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT);
+
+        for (uint32_t j = ram_total - n; j < ram_total; j++) {
+            const uint32_t i = j % RAM_N;
+
+            if (!ram_kept[i]) {
+                struct tplog_rec c = ram[i];
+
+                c.type |= 0x80;
+                keep_locked(&c);
+                ram_kept[i] = 1;
+            }
+        }
+    }
+    push_locked(&r, true);
+    k_spin_unlock(&lock, key);
+    request_save();
+}
+
+void split54tp_tplog_calib(bool written, int ret) {
+    struct tplog_rec r = {0};
+
+    r.t = k_uptime_get_32();
+    r.type = written ? 'W' : 'C';
+    r.v[0] = (uint16_t)(int16_t)ret;
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    push_locked(&r, true);
+    k_spin_unlock(&lock, key);
+}
+
+/* ---------------------------------------------------------------- 保存 (NVS) */
+
+static struct tplog_rec save_buf[BLOCK_RECS]; /* save_mutex の中だけ */
+static struct tplog_meta save_meta;
+
+static void save_now(void) {
+    char name[16];
+
+    k_mutex_lock(&save_mutex, K_FOREVER);
+    for (int i = 0; i < KEEP_BLOCKS; i++) {
+        k_spinlock_key_t key = k_spin_lock(&lock);
+        const bool d = loaded && (dirty_blocks & BIT(i));
+
+        if (d) {
+            dirty_blocks &= ~BIT(i);
+            memcpy(save_buf, &keep[i * BLOCK_RECS], BLOCK_BYTES);
+        }
+        k_spin_unlock(&lock, key);
+        if (!d) {
+            continue;
+        }
+        snprintk(name, sizeof(name), "tplog/b%d", i);
+        const int rc = settings_save_one(name, save_buf, BLOCK_BYTES);
+
+        if (rc < 0) {
+            LOG_WRN("TP log: save %s failed: %d", name, rc);
+            key = k_spin_lock(&lock);
+            dirty_blocks |= BIT(i);
+            k_spin_unlock(&lock, key);
+        }
+    }
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    const bool d = loaded && meta_dirty;
+
+    if (d) {
+        meta_dirty = false;
+        save_meta = meta;
+    }
+    k_spin_unlock(&lock, key);
+    if (d) {
+        const int rc = settings_save_one("tplog/m", &save_meta, sizeof(save_meta));
+
+        if (rc < 0) {
+            LOG_WRN("TP log: save meta failed: %d", rc);
+            key = k_spin_lock(&lock);
+            meta_dirty = true;
+            k_spin_unlock(&lock, key);
+        }
+    }
+    k_mutex_unlock(&save_mutex);
+}
+
+static int tplog_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
+    const char *next;
+
+    if (settings_name_steq(name, "m", &next) && !next) {
+        struct tplog_meta m;
+
+        if (len != sizeof(m)) {
+            return 0; /* 形が違う (前の版) → 使わない */
+        }
+        const int rc = read_cb(cb_arg, &m, sizeof(m));
+
+        if (rc < 0) {
+            return rc;
+        }
+        if (m.ver == TPLOG_VER && m.head < KEEP_N && m.count <= KEEP_N) {
+            k_spinlock_key_t key = k_spin_lock(&lock);
+
+            meta = m;
+            k_spin_unlock(&lock, key);
+        }
+        return 0;
+    }
+    for (int i = 0; i < KEEP_BLOCKS; i++) {
+        char k[8];
+
+        snprintk(k, sizeof(k), "b%d", i);
+        if (settings_name_steq(name, k, &next) && !next) {
+            if (len != BLOCK_BYTES) {
+                return 0;
+            }
+            const int rc = read_cb(cb_arg, &keep[i * BLOCK_RECS], BLOCK_BYTES);
+
+            return rc < 0 ? rc : 0;
+        }
+    }
+    return -ENOENT;
+}
+
+static uint32_t reset_reason(void) {
+#if defined(NRF_POWER) && defined(POWER_RESETREAS_RESETPIN_Msk)
+    return NRF_POWER->RESETREAS; /* 消さない (たまっていく。電源を入れ直すと 0) */
+#else
+    return 0xFFFFFFFF;
+#endif
+}
+
+static int tplog_commit(void) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    if (meta.ver != TPLOG_VER) {
+        memset(&meta, 0, sizeof(meta));
+        meta.ver = TPLOG_VER;
+    }
+    meta.boot++;
+    cur_boot = meta.boot;
+    meta_dirty = true;
+    loaded = true;
+    for (int i = 0; i < RAM_N; i++) {
+        if (ram[i].boot == 0) {
+            ram[i].boot = cur_boot; /* 読み込みの前に入れた分 */
+        }
+    }
+
+    const uint32_t rr = reset_reason();
+    struct tplog_rec r = {0};
+
+    r.t = k_uptime_get_32();
+    r.type = 'B';
+    r.v[0] = (uint16_t)(rr & 0xFFFF);
+    r.v[1] = (uint16_t)(rr >> 16);
+    r.v[2] = meta.count;
+    push_locked(&r, true);
+    k_spin_unlock(&lock, key);
+    return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(split54tp_tplog, "tplog", NULL, tplog_set, tplog_commit, NULL);
+
+/* ---------------------------------------------------------------- USB で読み出す */
+
+static const struct device *const uart = DEVICE_DT_GET(TPLOG_UART_NODE);
+static bool out_ok;
+
+static void out(const char *p, size_t n) {
+    uint32_t idle_from = k_uptime_get_32();
+
+    while (out_ok && n > 0) {
+        const int w = uart_fifo_fill(uart, (const uint8_t *)p, (int)n);
+
+        if (w > 0) {
+            p += w;
+            n -= (size_t)w;
+            idle_from = k_uptime_get_32();
+            continue;
+        }
+        if (k_uptime_get_32() - idle_from > 2000) {
+            out_ok = false; /* Mac が受け取っていない → やめる */
+            break;
+        }
+        k_msleep(2);
+    }
+}
+
+static void out_str(const char *p) { out(p, strlen(p)); }
+
+static void out_rec(char tag, const struct tplog_rec *r, unsigned int flag) {
+    char b[128];
+    const int n = snprintk(b, sizeof(b), "%c,%u,%u,%c,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n", tag,
+                           (unsigned int)r->boot, (unsigned int)r->t, (char)(r->type & 0x7F), flag,
+                           (unsigned int)r->b, (unsigned int)r->v[0], (unsigned int)r->v[1],
+                           (unsigned int)r->v[2], (unsigned int)r->v[3], (unsigned int)r->v[4],
+                           (unsigned int)r->v[5], (unsigned int)r->v[6], (unsigned int)r->v[7]);
+
+    if (n > 0) {
+        out(b, MIN((size_t)n, sizeof(b) - 1));
+    }
+}
+
+static void dump(void) {
+    char b[256];
+    struct tplog_meta m;
+    uint32_t rt;
+    bool son;
+    uint16_t boot;
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    m = meta;
+    rt = ram_total;
+    son = s.on;
+    boot = cur_boot;
+    k_spin_unlock(&lock, key);
+
+    out_ok = true;
+    snprintk(b, sizeof(b),
+             "#TPLOG %d side=%c boot=%u now=%u keep=%u/%d total=%u ram=%u/%d sessions=%u dz=%d "
+             "reads=%d big=%d moving=%d\n",
+             TPLOG_VER, IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) ? 'R' : 'L', (unsigned int)boot,
+             (unsigned int)k_uptime_get_32(), (unsigned int)m.count, KEEP_N, (unsigned int)m.total,
+             (unsigned int)MIN(rt, (uint32_t)RAM_N), RAM_N, (unsigned int)m.sessions,
+             CONFIG_SPLIT54TP_LPPS_DEAD_ZONE, CONFIG_SPLIT54TP_LPPS_START_READS,
+             CONFIG_SPLIT54TP_TPLOG_BIG, son ? 1 : 0);
+    out_str(b);
+
+    int n = snprintk(b, sizeof(b), "#HF");
+
+    for (size_t i = 0; i < ARRAY_SIZE(first_edges) && n > 0 && n < (int)sizeof(b) - 16; i++) {
+        n += snprintk(b + n, sizeof(b) - n, " %u=%u", (unsigned int)first_edges[i],
+                      (unsigned int)m.hist_first[i]);
+    }
+    out_str(b);
+    out_str("\n");
+    n = snprintk(b, sizeof(b), "#HD");
+    for (size_t i = 0; i < ARRAY_SIZE(delay_edges) && n > 0 && n < (int)sizeof(b) - 16; i++) {
+        n += snprintk(b + n, sizeof(b) - n, " %u=%u", (unsigned int)delay_edges[i],
+                      (unsigned int)m.hist_delay[i]);
+    }
+    out_str(b);
+    out_str("\n");
+
+    /* 残したもの (古い順) */
+    for (uint32_t i = 0; i < m.count && out_ok; i++) {
+        const uint32_t idx = (m.head + KEEP_N - m.count + i) % KEEP_N;
+        struct tplog_rec r;
+
+        key = k_spin_lock(&lock);
+        r = keep[idx];
+        k_spin_unlock(&lock, key);
+        out_rec('N', &r, (r.type & 0x80) ? 1 : 0);
+    }
+    /* RAM (古い順。読んでいる間に上書きされた分は飛ばす) */
+    for (uint32_t j = rt - MIN(rt, (uint32_t)RAM_N); j < rt && out_ok; j++) {
+        struct tplog_rec r;
+        unsigned int kept;
+        bool valid;
+
+        key = k_spin_lock(&lock);
+        valid = ram_total - j <= RAM_N;
+        r = ram[j % RAM_N];
+        kept = ram_kept[j % RAM_N];
+        k_spin_unlock(&lock, key);
+        if (valid) {
+            out_rec('R', &r, kept);
+        }
+    }
+    out_str("#END\n");
+}
+
+static void clear_all(void) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    meta.head = 0;
+    meta.count = 0;
+    meta.total = 0;
+    meta.sessions = 0;
+    memset(meta.hist_first, 0, sizeof(meta.hist_first));
+    memset(meta.hist_delay, 0, sizeof(meta.hist_delay));
+    meta_dirty = true;
+    memset(ram_kept, 0, sizeof(ram_kept));
+    k_spin_unlock(&lock, key);
+    save_now();
+    out_ok = true;
+    out_str("#CLEARED\n");
+}
+
+static char line[40];
+static size_t line_len;
+
+static void poll_rx(void) {
+    unsigned char c;
+
+    while (uart_poll_in(uart, &c) == 0) {
+        if (c == '\r' || c == '\n') {
+            line[line_len] = '\0';
+            if (strcmp(line, "tplog") == 0) {
+                dump();
+            } else if (strcmp(line, "tplog clear") == 0) {
+                clear_all();
+            }
+            line_len = 0;
+        } else if (line_len < sizeof(line) - 1) {
+            line[line_len++] = (char)c;
+        }
+    }
+}
+
+static void save_timer_fn(struct k_timer *t) { request_save(); }
+
+K_TIMER_DEFINE(tplog_save_timer, save_timer_fn, NULL);
+
+static void tplog_thread(void *p1, void *p2, void *p3) {
+    /* 起動から 10 秒後に 1 回 (起動の番号を保存)、そのあと SAVE_MIN 分ごと (変わったときだけ書く) */
+    k_timer_start(&tplog_save_timer, K_SECONDS(10), K_MINUTES(CONFIG_SPLIT54TP_TPLOG_SAVE_MIN));
+    for (;;) {
+        const bool usb = zmk_usb_is_powered() && device_is_ready(uart);
+
+        (void)k_sem_take(&wake, usb ? K_MSEC(100) : K_FOREVER);
+        if (atomic_set(&save_req, 0)) {
+            save_now();
+        }
+        if (zmk_usb_is_powered() && device_is_ready(uart)) {
+            poll_rx();
+        } else {
+            line_len = 0;
+        }
+    }
+}
+
+K_THREAD_DEFINE(split54tp_tplog_tid, CONFIG_SPLIT54TP_TPLOG_STACK, tplog_thread, NULL, NULL, NULL,
+                K_LOWEST_APPLICATION_THREAD_PRIO, 0, 0);
+
+/* ---------------------------------------------------------------- キー・眠り・USB */
+
+static int tplog_listener(const zmk_event_t *eh) {
+    const struct zmk_position_state_changed *pos = as_zmk_position_state_changed(eh);
+
+    if (pos != NULL) {
+        if (!pos->state || pos->source != ZMK_POSITION_STATE_CHANGE_SOURCE_LOCAL) {
+            return ZMK_EV_EVENT_BUBBLE; /* 離した / もう片方の側のキー */
+        }
+        const uint32_t t = (uint32_t)pos->timestamp; /* 押した時刻 (受け口の順番で遅れて届いても、押した時刻で数える) */
+        k_spinlock_key_t key = k_spin_lock(&lock);
+
+        key_known = true;
+        last_key_ms = t;
+        last_key_pos = (uint8_t)MIN(pos->position, 254);
+        if (s.on) {
+            if (s.keys < 255) {
+                s.keys++;
+            }
+            if (s.keys <= KEYS_PER_SESSION) {
+                struct tplog_rec r = {0};
+
+                r.t = t;
+                r.type = 'K';
+                r.b = last_key_pos;
+                r.v[0] = since16(true, s.t_last_read, t);
+                r.v[1] = since16(s.reported_any, s.t_last_report, t);
+                r.v[2] = s.reports;
+                push_locked(&r, false);
+            }
+        }
+        k_spin_unlock(&lock, key);
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+
+    const struct zmk_activity_state_changed *act = as_zmk_activity_state_changed(eh);
+
+    if (act != NULL) {
+        if (act->state == ZMK_ACTIVITY_SLEEP) {
+            /* 深い眠り (このあと電源が切れたのと同じになり、RAM は消える)。今の動きを閉じて、すぐ保存する */
+            const uint32_t now = k_uptime_get_32();
+            k_spinlock_key_t key = k_spin_lock(&lock);
+            struct tplog_rec r = {0};
+
+            end_locked('z');
+            r.t = now;
+            r.type = 'Z';
+            r.v[0] = since16(read_known, last_read_ms, now);
+            push_locked(&r, true);
+            k_spin_unlock(&lock, key);
+            save_now();
+        }
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+
+    if (as_zmk_usb_conn_state_changed(eh) != NULL) {
+        k_sem_give(&wake); /* USB がつながった / 外れた → 受け取りを見る間隔を変える */
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(split54tp_tplog, tplog_listener);
+ZMK_SUBSCRIPTION(split54tp_tplog, zmk_position_state_changed);
+ZMK_SUBSCRIPTION(split54tp_tplog, zmk_activity_state_changed);
+ZMK_SUBSCRIPTION(split54tp_tplog, zmk_usb_conn_state_changed);

@@ -16,6 +16,15 @@
  *   T 押している途中の止まり (src/pointing/lpps_rescue.c が数えるもの。OLED の TP 復旧の S・K と同じ)
  *   L 遅い (20ms 以上) か失敗した読み取り
  *   F TP 復旧のキー / C TP 校正のキー / W 校正を書いた結果 / B 起動 / Z 深い眠りに入る直前
+ *     ★ 2026-12-13 (手順 449) F に、閉じる 1 バイトの読み取りの結果 (v7) を足した (b = 1 なら v7 がある。前の F は b = 0)
+ *   A ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (src/pointing/lpps_rescue.c の keepalive) のうち、
+ *     MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値 (基準を引いた力が引く量を超える) が
+ *     読めた (合図が出ていない止まり) もの。b = 基準を引いた力、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、
+ *     v4 = ドライバが最後に読んでから、v5 = 動きの途中か、v6 = 最後のキーから、v7 = 閉じる 1 バイトの結果。
+ *     全部の回数は数だけ数え、読み出しの見出し (ka=) に出す (この起動の分。保存しない)
+ *
+ * ★ 2026-12-13 (手順 449) 右 (セントラル) にも入れた。見出しの side= は R。右は ZMK Studio の USB シリアルもあるが、
+ *   記録は zephyr,console の口 (ボードの CDC ACM) を使う
  *
  * しまう所:
  *   ・本体のメモリ (RAM) に直近 256 件。電源が入っている間だけ (眠り・電源を切ると消える)。
@@ -23,7 +32,7 @@
  *     変わったときだけ CONFIG_SPLIT54TP_TPLOG_SAVE_MIN 分ごと・TP 復旧を押したとき・深い眠りの直前に保存する。
  *     電源スイッチで切ると、最後の保存のあとの分は消える。
  *   残す: 最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上 / 知らせ始めるまで 100ms 以上 / 直前に引く量以下の読み取りが 300ms 以上続いた /
- *         動きの途中で読み取りが 100ms 以上空いた / 読み取りの失敗 / T・L・F・C・W・B・Z。
+ *         動きの途中で読み取りが 100ms 以上空いた / 読み取りの失敗 / T・L・F・C・W・B・Z・A。
  *         TP 復旧を押すと、その前の RAM の記録 (CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT 件) も残す (止まったあとに押すと、前後が残る)。
  *   ほかに、動き始めの最初の値と、知らせ始めるまでの時間の分け方ごとの数 (全部の動き始め) も保存する。
  *
@@ -77,6 +86,12 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 #define PRE_LINK_MS 500    /* 引く量以下の読み取りが、この間より近ければ「続いている」とみなす */
 #define KEYS_PER_SESSION 8
 #define NONE16 0xFFFF      /* 「ない」または 65.535 秒以上 */
+/* ★ 2026-12-13 (手順 449) 2 秒ごとの読み取りの間隔 (見出しの kams=)。読み直しの部品 (SPLIT54TP_LPPS_RESCUE) が無いときは 0 */
+#if defined(CONFIG_SPLIT54TP_LPPS_KEEPALIVE_MS)
+#define TPLOG_KA_MS CONFIG_SPLIT54TP_LPPS_KEEPALIVE_MS
+#else
+#define TPLOG_KA_MS 0
+#endif
 
 BUILD_ASSERT(KEEP_N % BLOCK_RECS == 0, "KEEP_N must be a multiple of BLOCK_RECS");
 BUILD_ASSERT(KEEP_BLOCKS <= 32, "dirty_blocks is 32 bits");
@@ -155,6 +170,18 @@ static bool disp_known;
 static uint32_t last_disp_ms;
 static bool read_known;
 static uint32_t last_read_ms;
+/* ★ 2026-12-13 (手順 449) ドライバが最後に読んだときの基準 (65536 倍)。2 秒ごとの読み取りの値から引く (まだなら 0) */
+static bool base_known;
+static int32_t last_bx;
+static int32_t last_by;
+/* ★ 2026-12-13 (手順 449) 2 秒ごとの読み取りの数 (この起動の分。保存しない): 全部 / MOTION が Low / High /
+ * 3 バイトの失敗 / 閉じる 1 バイトの失敗 / High なのに押している値 */
+static uint32_t ka_n;
+static uint32_t ka_low;
+static uint32_t ka_high;
+static uint32_t ka_f3;
+static uint32_t ka_f1;
+static uint32_t ka_push;
 
 static K_SEM_DEFINE(wake, 0, 1);
 static atomic_t save_req;
@@ -172,6 +199,26 @@ static uint8_t base_mag10(int32_t bx, int32_t by) {
     const int64_t m = MAX(ax, ay);
 
     return (uint8_t)MIN(m * 10 / 65536, 255);
+}
+
+/* ★ 2026-12-13 (手順 449) 整数の平方根 (切り捨て)。ドライバ (src/pointing/lpps.c の lpps_isqrt) と同じ答え */
+static uint32_t tplog_isqrt(uint64_t v) {
+    uint64_t r = 0;
+    uint64_t bit = (uint64_t)1 << 62;
+
+    while (bit > v) {
+        bit >>= 2;
+    }
+    while (bit != 0) {
+        if (v >= r + bit) {
+            v -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (uint32_t)r;
 }
 
 static void request_save(void) {
@@ -406,6 +453,9 @@ void split54tp_tplog_read_ok(uint32_t t, uint32_t io_ms, char src, int8_t x, int
     }
     read_known = true;
     last_read_ms = t;
+    base_known = true;
+    last_bx = bx;
+    last_by = by;
     k_spin_unlock(&lock, key);
 }
 
@@ -457,10 +507,12 @@ void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *rr) {
 
     r.t = now;
     r.type = 'F';
+    r.b = 1; /* ★ 2026-12-13 (手順 449) v7 = 閉じる 1 バイトの結果がある (前の F は b = 0) */
     r.v[0] = (uint16_t)(int16_t)rr->motion_before;
     r.v[1] = (uint16_t)rr->read_ret;
     r.v[2] = (uint16_t)(int16_t)rr->x;
     r.v[3] = (uint16_t)(int16_t)rr->y;
+    r.v[7] = (uint16_t)rr->close_ret;
 
     k_spinlock_key_t key = k_spin_lock(&lock);
 
@@ -486,6 +538,60 @@ void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *rr) {
     push_locked(&r, true);
     k_spin_unlock(&lock, key);
     request_save();
+}
+
+/* ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (LPPS 専用の列から呼ぶ) */
+void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
+    const uint32_t now = k_uptime_get_32();
+    struct tplog_rec r = {0};
+    uint32_t mag = 0;
+    bool push = false;
+    bool keepit = false;
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    ka_n++;
+    if (rr->read_ret < 0) {
+        ka_f3++;
+    }
+    if (rr->close_ret < 0) {
+        ka_f1++;
+    }
+    if (rr->read_ret == 0) {
+        /* ドライバの lpps_filter と同じ計算 (基準は 65536 倍、力の大きさは 256 倍) */
+        const int32_t bx = base_known ? last_bx : 0;
+        const int32_t by = base_known ? last_by : 0;
+        const int32_t qx = ((int32_t)rr->x * 65536 - bx) / 256;
+        const int32_t qy = ((int32_t)rr->y * 65536 - by) / 256;
+        const uint32_t m8 = tplog_isqrt((uint64_t)((int64_t)qx * qx + (int64_t)qy * qy));
+
+        mag = m8 / 256;
+        push = m8 > (uint32_t)(CONFIG_SPLIT54TP_LPPS_DEAD_ZONE * 256);
+    }
+    if (rr->motion_before == 0) {
+        ka_low++;
+        keepit = true; /* Low なのにドライバが読んでいなかった */
+    } else if (rr->motion_before == 1) {
+        ka_high++;
+        if (push) {
+            ka_push++;
+            keepit = true; /* 合図が出ていないのに押している = 止まり */
+        }
+    }
+    if (keepit) {
+        r.t = now;
+        r.type = 'A';
+        r.b = (uint8_t)MIN(mag, 255U);
+        r.v[0] = (uint16_t)(int16_t)rr->motion_before;
+        r.v[1] = (uint16_t)rr->read_ret;
+        r.v[2] = (uint16_t)(int16_t)rr->x;
+        r.v[3] = (uint16_t)(int16_t)rr->y;
+        r.v[4] = since16(read_known, last_read_ms, now);
+        r.v[5] = s.on ? 1 : 0;
+        r.v[6] = since16(key_known, last_key_ms, now);
+        r.v[7] = (uint16_t)rr->close_ret;
+        push_locked(&r, true);
+    }
+    k_spin_unlock(&lock, key);
 }
 
 void split54tp_tplog_calib(bool written, int ret) {
@@ -678,23 +784,34 @@ static void dump(void) {
     uint32_t rt;
     bool son;
     uint16_t boot;
+    uint32_t ka[6];
     k_spinlock_key_t key = k_spin_lock(&lock);
 
     m = meta;
     rt = ram_total;
     son = s.on;
     boot = cur_boot;
+    ka[0] = ka_n;
+    ka[1] = ka_low;
+    ka[2] = ka_high;
+    ka[3] = ka_f3;
+    ka[4] = ka_f1;
+    ka[5] = ka_push;
     k_spin_unlock(&lock, key);
 
     out_ok = true;
+    /* ★ 2026-12-13 (手順 449) ka= 2 秒ごとの読み取りの数 (全部,Low,High,3 バイトの失敗,1 バイトの失敗,High なのに押している)、
+     *   kams= その間隔 (0 = 試し A。読み取りなし) */
     snprintk(b, sizeof(b),
              "#TPLOG %d side=%c boot=%u now=%u keep=%u/%d total=%u ram=%u/%d sessions=%u dz=%d "
-             "reads=%d big=%d moving=%d\n",
+             "reads=%d big=%d moving=%d kams=%d ka=%u,%u,%u,%u,%u,%u\n",
              TPLOG_VER, IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) ? 'R' : 'L', (unsigned int)boot,
              (unsigned int)k_uptime_get_32(), (unsigned int)m.count, KEEP_N, (unsigned int)m.total,
              (unsigned int)MIN(rt, (uint32_t)RAM_N), RAM_N, (unsigned int)m.sessions,
              CONFIG_SPLIT54TP_LPPS_DEAD_ZONE, CONFIG_SPLIT54TP_LPPS_START_READS,
-             CONFIG_SPLIT54TP_TPLOG_BIG, son ? 1 : 0);
+             CONFIG_SPLIT54TP_TPLOG_BIG, son ? 1 : 0, TPLOG_KA_MS,
+             (unsigned int)ka[0], (unsigned int)ka[1], (unsigned int)ka[2], (unsigned int)ka[3],
+             (unsigned int)ka[4], (unsigned int)ka[5]);
     out_str(b);
 
     int n = snprintk(b, sizeof(b), "#HF");

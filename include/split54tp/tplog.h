@@ -31,6 +31,10 @@ void split54tp_tplog_disp(void);
 void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *r);
 /* TP 校正のキーを押した (written = false) / 校正を書いた (written = true、ret = 結果) */
 void split54tp_tplog_calib(bool written, int ret);
+/* ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (src/pointing/lpps_rescue.c の keepalive、LPPS 専用の列)。
+ * 回数を数え、MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値が読めた (合図が出ていない止まり)
+ * ときだけ A を残す */
+void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *r);
 
 #else
 
@@ -42,5 +46,6 @@ static inline void split54tp_tplog_stall(uint32_t dur_ms, char kind, uint8_t p) 
 static inline void split54tp_tplog_disp(void) {}
 static inline void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *r) {}
 static inline void split54tp_tplog_calib(bool written, int ret) {}
+static inline void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *r) {}
 
 #endif

@@ -502,6 +502,7 @@ static void keepalive_work_cb(struct k_work *work) {
     split54tp_lpps_reread(&r, false);
     LOG_DBG("LPPS keepalive: motion %d, read %d, close %d", r.motion_before, r.read_ret,
             r.close_ret);
+    split54tp_tplog_keepalive(&r); /* ★ 2026-12-13 (手順 449、試し C) TP の記録 (CONFIG_SPLIT54TP_TPLOG = n なら何もしない) */
     /* ★ 2026-11-18 Low (「読んで」) なのにドライバが読んでいなかった = 止まっていたのを、この読み直しで戻した見込み */
     if (r.motion_before == 0) {
         atomic_inc(&keepalive_low);

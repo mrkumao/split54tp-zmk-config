@@ -63,6 +63,13 @@
  *     文字の幅 (Montserrat 12、詰めを除く): 「⚡100%」38.1・「⚡FULL」38.9・「⚡STOP」40.8 ドット。
  *     右寄せで左端は 87 以上 → 真ん中の CAPS (46〜82) とは重ならない。
  *
+ *   ★ 2026-12-13 試し B (keyboard-project/docs/rev7-修正計画.md 手順 434)。CONFIG_SPLIT54TP_RIGHT_OLED_QUIET = y なら、
+ *     右 (セントラル) の OLED は起動のときに「TEST B」「QUIET」を 1 回書いたあと、TP 復旧・TP 校正の結果 (下の 2 行) が
+ *     変わったときだけ書く (下の OLED_QUIET)。修飾キー・電池・レイヤーなどは出さず、1 分ごとの全部の書き直しもしない。
+ *     状態を集めて左へ送るのは今までどおり (左の OLED は変わらない)。消灯・点灯の命令は ZMK (display/main.c) が送る。
+ *     ねらい: LPPS と同じ I2C の線の OLED の通信が、TP の止まりの引き金かを切り分ける (LPPS の作者の答え、
+ *     https://github.com/sekigon-gonnoc/zmk-driver-lpps/issues/2 )。
+ *
  *   作り方は ZMK 標準の画面 (app/src/display/status_screen.c と widgets/) と同じ:
  *   ZMK のイベントで状態を集め、表示の作業は表示専用のスレッド (zmk_display_work_q) で行う。
  *   https://github.com/zmkfirmware/zmk/tree/main/app/src/display
@@ -193,6 +200,8 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #else
 #define TP_X_NO_REREAD 0
 #endif
+/* ★ 2026-12-13 (手順 434、試し B) 右 (セントラル) の OLED を描き直さない版 (上の「★ 2026-12-13 試し B」)。左では 0 */
+#define OLED_QUIET (STATUS_CENTRAL && IS_ENABLED(CONFIG_SPLIT54TP_RIGHT_OLED_QUIET))
 
 /* ★ 2026-12-01 OS の番号 (0 から) → 大きく出す名前 (前は BT のプロファイル番号 → 名前の PROFILE_NAMES。手順 324)。
  *   並びはキーマップの os_layers の profile-layers (MAC WIN IOS ANDROID LINUX) = src/os_layers.c の OS の番号と同じにする */
@@ -855,13 +864,56 @@ static void render_battery(const struct status_state *s) {
                           (unsigned int)s->battery);
 }
 
-/* 状態を画面に出す。変わった所だけ書き直す (表示専用のスレッドで呼ばれる) */
-static void render(const struct status_state *s) {
+/*
+ * 状態を画面に出す。変わった所だけ書き直す (表示専用のスレッドで呼ばれる)
+ * ★ 2026-12-13 (手順 434) 戻り値: 画面の項目を変えた (このあと LVGL が I2C で書く) かもしれなければ true。
+ *   ふつうの版はいつも true (前と同じ)。試し B (OLED_QUIET) は、TP 復旧・TP 校正の結果が変わったときと最初だけ true。
+ */
+static bool render(const struct status_state *s) {
     if (!screen_ready) {
-        return;
+        return false;
     }
 
     bool all = !rendered_once;
+
+#if OLED_QUIET
+    /* ★ 2026-12-13 (手順 434、試し B) 最初に 1 回だけ、試し B と分かる表示を書く。ほかの項目は空にして隠す
+     *   (描き直さないので、古い値が残って見えないように)。修飾キーの枠も隠したまま */
+    bool wrote = all;
+
+    if (all) {
+        lv_label_set_text(conn_label, "TEST B");
+        lv_label_set_text(battery_label, "");
+        lv_obj_add_flag(caps_label, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(name_label, "QUIET");
+        lv_label_set_text(layer_label, "");
+        if (link_label != NULL) {
+            lv_obj_add_flag(link_label, LV_OBJ_FLAG_HIDDEN);
+        }
+        for (int i = 0; i < MOD_BOX_COUNT; i++) {
+            lv_obj_add_flag(mod_labels[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    /* TP 復旧・TP 校正の結果 (出している間だけ)。2 行目 = 修飾キーの段、1 行目 = TP の行 (ふつうの版と同じ場所) */
+    if (all || s->fix_active != shown.fix_active || strcmp(s->fix_text2, shown.fix_text2) != 0) {
+        if (s->fix_active) {
+            lv_label_set_text(diag_label, s->fix_text2);
+            lv_obj_remove_flag(diag_label, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(diag_label, LV_OBJ_FLAG_HIDDEN);
+        }
+        wrote = true;
+    }
+    if (all || s->fix_active != shown.fix_active || strcmp(s->fix_text, shown.fix_text) != 0) {
+        lv_label_set_text(tp_label, s->fix_active ? s->fix_text : "");
+        wrote = true;
+    }
+
+    shown = *s;
+    rendered_once = true;
+    return wrote;
+#endif /* OLED_QUIET */
 
     /* ★ 2026-12-01 s->os も見る (手順 329)。大きい文字 (OS の名前) は render_connection が書くが、ここに os が無かったので、
      *   OS だけを変えたとき (L2 + Ctrl + 1〜5) は 1 分ごとの書き直し (FULL_REDRAW_MS) まで前の名前のままだった
@@ -949,6 +1001,7 @@ static void render(const struct status_state *s) {
 
     shown = *s;
     rendered_once = true;
+    return true;
 }
 
 /* ---------------------------------------------------------------- 右から左へ送る */
@@ -1181,8 +1234,10 @@ static void render_work_cb(struct k_work *work) {
     struct status_state s = pending;
     k_mutex_unlock(&pending_mutex);
 
-    render(&s);
-    NOTE_DISPLAY_WRITE(); /* ★ 2026-11-27 (手順 296) 変わった所を、このあと LVGL が I2C で書く */
+    /* ★ 2026-12-13 (手順 434) 試し B では、項目を変えたときだけ「書いた」と知らせる (ふつうの版は前と同じく毎回) */
+    if (render(&s)) {
+        NOTE_DISPLAY_WRITE(); /* ★ 2026-11-27 (手順 296) 変わった所を、このあと LVGL が I2C で書く */
+    }
 }
 
 K_WORK_DEFINE(render_work, render_work_cb);
@@ -1383,8 +1438,11 @@ lv_obj_t *zmk_display_status_screen(void) {
     k_mutex_unlock(&pending_mutex);
     render(&s);
 
-    /* ★ 2026-11-21 画面全体の書き直しを始める (左右とも) */
+    /* ★ 2026-11-21 画面全体の書き直しを始める (左右とも)
+     * ★ 2026-12-13 (手順 434、試し B) OLED_QUIET では始めない (I2C で 1024 バイトを 1 分ごとに書くのを止める) */
+#if !OLED_QUIET
     k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(FULL_REDRAW_MS));
+#endif
 
 #if CHG_SHOWN
     /* ★ 2026-11-26 充電の状態を読み始める (USB の給電中だけ CHG_POLL_MS ごと) */

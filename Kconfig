@@ -199,6 +199,18 @@ config SPLIT54TP_TP_FIX
     default $(dt_compat_enabled,$(DT_COMPAT_ZMK_BEHAVIOR_TP_FIX))
     depends on SPLIT54TP_LPPS_RESCUE
 
+# ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 434、試し B) 右 (セントラル) の OLED を描き直さない。
+#   起動のときに「TEST B」「QUIET」を 1 回書いたあとは、TP 復旧・TP 校正の結果を出すときだけ書く
+#   (修飾キー・電池・レイヤーなどの描き直しと、1 分ごとの全部の書き直しを止める。src/display/status_screen.c の OLED_QUIET)。
+#   ねらい: LPPS と同じ I2C の線を使う OLED の通信が、TP の止まりの引き金かを切り分ける
+#   (LPPS の作者の答え https://github.com/sekigon-gonnoc/zmk-driver-lpps/issues/2 )。
+#   左は変わらない (右から左へ状態を送る処理も続ける)。画面の消灯・点灯の命令は ZMK が今までどおり送る。
+#   右の .conf (boards/shields/split54tp/split54tp_right.conf) で y にする。左で y にしても何もしない (セントラルだけ)。
+config SPLIT54TP_RIGHT_OLED_QUIET
+    bool "Right (central) OLED: draw only TP fix / calib results (test B)"
+    default n
+    depends on ZMK_DISPLAY
+
 # ★ 2026-11-11 LPPS の読み直し (src/pointing/lpps_rescue.c)。LPPS がある半身で左右とも
 # ★ 2026-11-14 depends on を LPPS → SPLIT54TP_LPPS に
 config SPLIT54TP_LPPS_RESCUE

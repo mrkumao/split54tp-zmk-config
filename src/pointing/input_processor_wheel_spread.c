@@ -14,6 +14,16 @@
  *   ・使い方: 受け口 (input-listener) の input-processors の最後に置く (来た目盛りは止め、自分を入力の機器として送り直す)。
  *     送り直した目盛りを受ける input-listener (device = この processor、input-processors なし) も要る (split54tp_right.overlay)。
  *   ・Mac は続けて速く来る目盛りを加速するので、同じ W でも進む量が増えるかもしれない (実機で未確認)。そのときは W を下げる。
+ *
+ * ★ 2026-12-15 (keyboard-project/docs/rev7-修正計画.md 手順 464) 送る間を「ならした 1 回の目盛りの数」で割るようにした。
+ *   ユーザー (Mac、W6): 「エンコーダがかくかくです。もう少しスムーズに動かしたいですね。」
+ *   W6 (×1.5) では知らせの目盛りが 1・2・1・2 と交互になる。前は「最後の知らせの目盛りの数」で割っていたので、
+ *   送る間が「1 間隔・半分・半分」とばらついた (1 クリック 80 ms のとき 80・40・40 ms。手元のまね spread_sim.py)。
+ *   今は 1 回の目盛りの数をならし (新しい値を 1/4 の重みで足す。2 回目は 2 つの平均)、間 = ならした間隔 ÷ それ
+ *   (W6 なら間隔 ÷ 1.5)。たまりが 2 回分を超えたときだけ、前と同じく残りで割って追いつく。
+ *   手元のまね: 1 クリック 40 / 80 / 120 / 150 ms → 送る間 26〜29 / 53〜58 / 80〜87 / 100〜109 ms
+ *   (前は 20〜40 / 40〜80 / 60〜100 / 75〜145 ms。150 ms は max-step-ms を 80 → 120 にした分も入る)。
+ *   W5 (×1)・W7 (×2)・W8・W9 のように 1 回の目盛りの数が変わらない段では、前と同じ間になる。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_wheel_spread
@@ -54,7 +64,8 @@ struct spread_data {
     int8_t dir;          /* 最後の知らせの向き (+1 / −1)。0 = 無い */
     int64_t last_in_ms;  /* 最後に知らせが来た時刻。0 = 無い */
     int32_t avg_in16;    /* ならした知らせの間隔 (ms の 16 倍)。0 = 分からない */
-    int32_t per_in;      /* 最後の知らせの目盛りの数 (絶対値) */
+    int32_t avg_per16;   /* ならした 1 回の知らせの目盛りの数 (16 倍)。★ 2026-12-15 (手順 464) 前は最後の知らせの数 per_in */
+    uint8_t n_since;     /* 回し始めてから来た知らせの数 (2 回目は 2 つの平均にするため。255 で止める) */
     int64_t last_out_ms; /* 最後に送った時刻。0 = 無い */
 };
 
@@ -64,10 +75,14 @@ static int32_t spread_step_ms_locked(const struct spread_config *cfg, const stru
         return CLAMP((int32_t)cfg->first_step_ms, (int32_t)cfg->min_step_ms, (int32_t)cfg->max_step_ms);
     }
     const int32_t left = (data->pending < 0) ? -data->pending : data->pending;
-    /* 残りが 1 回の知らせより多い (たまっている) ときは、残りで割って速く送る */
-    const int32_t n = MAX(MAX(left, data->per_in), 1);
+    const int32_t per16 = MAX(data->avg_per16, 16);
 
-    return CLAMP(data->avg_in16 / (16 * n), (int32_t)cfg->min_step_ms, (int32_t)cfg->max_step_ms);
+    /* ★ 2026-12-15 (手順 464) たまりが 2 回の知らせの分を超えたら、残りで割って速く送る (前と同じ追いつき方) */
+    if (left * 16 > 2 * per16) {
+        return CLAMP(data->avg_in16 / (16 * left), (int32_t)cfg->min_step_ms, (int32_t)cfg->max_step_ms);
+    }
+    /* ふだんは、ならした間隔 ÷ ならした 1 回の目盛りの数 (W6 なら ÷ 1.5) で、同じ間で送る */
+    return CLAMP(data->avg_in16 / per16, (int32_t)cfg->min_step_ms, (int32_t)cfg->max_step_ms);
 }
 
 /* 次に送る時刻までの待ち (ms)。最後に送ってから step 空ける。過ぎていれば 0 */
@@ -86,7 +101,8 @@ static void spread_reset_locked(struct spread_data *data) {
     data->dir = 0;
     data->last_in_ms = 0;
     data->avg_in16 = 0;
-    data->per_in = 0;
+    data->avg_per16 = 0;
+    data->n_since = 0;
 }
 
 static int spread_handle_event(const struct device *dev, struct input_event *event, uint32_t param1,
@@ -108,15 +124,19 @@ static int spread_handle_event(const struct device *dev, struct input_event *eve
 
     k_spinlock_key_t key = k_spin_lock(&data->lock);
 
+    bool restart = false; /* ★ 2026-12-15 (手順 464) 回し始め = 1 回の目盛りの数も測り直す */
+
     if (dir != data->dir) {
         /* 逆に回した (または回し始め): 前の向きの残りは捨て、間隔を測り直す */
         data->pending = 0;
         data->avg_in16 = 0;
+        restart = true;
     } else {
         const int64_t dt = now - data->last_in_ms;
 
         if (data->last_in_ms == 0 || dt > SPREAD_GAP_MS) {
             data->avg_in16 = 0; /* 間が空いた: 測り直す */
+            restart = true;
         } else if (dt > 0) {
             const int32_t dt16 = (int32_t)(dt * 16);
 
@@ -126,7 +146,21 @@ static int spread_handle_event(const struct device *dev, struct input_event *eve
     }
     data->dir = dir;
     data->last_in_ms = now;
-    data->per_in = (v > 0) ? v : -v;
+    {
+        const int32_t a16 = ((v > 0) ? v : -v) * 16;
+
+        if (restart || data->avg_per16 == 0) {
+            data->avg_per16 = a16;
+            data->n_since = 1;
+        } else {
+            if (data->n_since < UINT8_MAX) {
+                data->n_since++;
+            }
+            /* 2 回目は 2 つの平均 (W6 の 1・2 をすぐ 1.5 にする)、そのあとは新しい値を 1/4 の重みで足す */
+            data->avg_per16 = (data->n_since == 2) ? (data->avg_per16 + a16) / 2
+                                                   : (data->avg_per16 * 3 + a16) / 4;
+        }
+    }
     data->pending += v;
 
     const int32_t delay = spread_delay_ms_locked(cfg, data, now);

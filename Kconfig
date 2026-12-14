@@ -38,6 +38,16 @@ config SPLIT54TP_LPPS_DEAD_ZONE
     range 0 100
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-14 (手順 461) y = 動いている間も力の大きさから SPLIT54TP_LPPS_DEAD_ZONE を引く (前と同じ)。
+#   n = 引かない。止まっている状態から DEAD_ZONE を超えるまで知らせない所 (START_READS 回続くまで待つ所も)、
+#   DEAD_ZONE 以下で「離した」とする所、0 の位置 (基準) の合わせ直しは y と同じ。動いている間は基準を引いた値をそのまま知らせる。
+#   ユーザー: 左が作者のドライバ (引かない) だったとき「左の方が軽く右の方が若干重く感じます」→「さっきの左と同じ」を選んだ。
+#   n のときは SPLIT54TP_LPPS_PLATEAU も 0 にする (平らな所は「引いたあと」の値に使う作りのため。0 でないと弱い力が遅いまま)。
+config SPLIT54TP_LPPS_DEAD_ZONE_SUBTRACT
+    bool "LPPS: subtract the dead zone from the reported value while moving"
+    default y
+    depends on SPLIT54TP_LPPS
+
 # ★ 2026-11-15 止まっている状態から動き始めるとき、引く量を超えた読み取りがこの回数続いてから知らせる (1 回だけ跳ねた値を捨てる)。
 #   1 = すぐ知らせる (前と同じ)。動かしている間の読み取りは 1 秒に約 140 回 (右の実測) なので、3 回で約 0.02 秒の遅れ
 config SPLIT54TP_LPPS_START_READS

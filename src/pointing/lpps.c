@@ -904,7 +904,9 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
      *   その先: 1 + r / 2 + (d − r) (前と同じ傾き。上がり始めの終わりで傾きがちょうど 1 になり、つなぎ目で跳ねない)。
      *   平らな所の終わりで、すぐ前と同じ傾き (1 → 2 → 3) にすると、そこでまた速さが 2 倍に跳ねた (手元の計算)。
      *   CONFIG_SPLIT54TP_LPPS_PLATEAU = 0 なら e のまま (前と同じ)。 */
-    const int32_t e8 = m8 - dz8;
+    /* ★ 2026-12-14 (手順 461) CONFIG_SPLIT54TP_LPPS_DEAD_ZONE_SUBTRACT = n なら引かない (e = m。PLATEAU = 0 と組で使う)。
+     *   上の「引く量以下は知らせない」「動き始めは START_READS 回続いてから」はそのまま */
+    const int32_t e8 = IS_ENABLED(CONFIG_SPLIT54TP_LPPS_DEAD_ZONE_SUBTRACT) ? (m8 - dz8) : m8;
     int32_t f8 = e8;
 #if CONFIG_SPLIT54TP_LPPS_PLATEAU > 0
     {

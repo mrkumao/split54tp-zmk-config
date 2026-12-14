@@ -21,6 +21,13 @@ target_sources_ifdef(CONFIG_SPLIT54TP_TP_FIX app PRIVATE src/behaviors/behavior_
 # ★ 2026-11-11 ZMK が「操作」と数えるもの (キー・ホイール・入力) の数。TP 復旧のキーで OLED に出す (確認用)
 target_sources_ifdef(CONFIG_SPLIT54TP_TP_FIX app PRIVATE src/display/activity_count.c)
 
+# ★ 2026-12-14 (keyboard-project/docs/rev7-修正計画.md 手順 457、作者の構成) 上流のドライバ (CONFIG_LPPS=y) のときの
+#   TP 校正 (&tpcalib、上流の校正を押した側で頼む) と TP 復旧 (&tpfix、何もしない) の受け口。左右とも
+target_sources_ifdef(CONFIG_SPLIT54TP_TP_KEYS_UPSTREAM app PRIVATE
+    src/behaviors/behavior_tp_calib_upstream.c
+    src/behaviors/behavior_tp_fix_upstream.c
+)
+
 # ★ 2026-11-11 LPPS の読み直し (TP 復旧のキーが使う) と、止まったときの自動の読み直し。LPPS がある半身で左右とも
 target_sources_ifdef(CONFIG_SPLIT54TP_LPPS_RESCUE app PRIVATE src/pointing/lpps_rescue.c)
 # ★ 2026-12-13 TP の記録。本体に記録して、USB で Mac から読み出す (keyboard-project/docs/rev7-修正計画.md 手順 440)

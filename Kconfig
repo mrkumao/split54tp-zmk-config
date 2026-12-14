@@ -18,10 +18,12 @@ DT_COMPAT_ZMK_SPLIT54TP_KSCAN_CHARLIEPLEX := zmk,split54tp-kscan-charlieplex
 # ★ 2026-11-14 取り込んだ LPPS のドライバ (src/pointing/lpps.c、zmk-driver-lpps 7a4a67c をもとに手を入れたもの)。
 #   上流のドライバは config/split54tp.conf の CONFIG_LPPS=n でビルドから外す。devicetree の compatible "lpps" と binding は上流のまま。
 #   keyboard-project/docs/rev7-修正計画.md 手順 205
+# ★ 2026-12-14 (手順 457) 上流のドライバ (CONFIG_LPPS=y、作者の構成) を使うときは自動で外れる (同じ装置を二重に定義しないため)
 config SPLIT54TP_LPPS
     bool
     default $(dt_compat_enabled,$(DT_COMPAT_LPPS))
     depends on INPUT
+    depends on !LPPS
     select I2C
 
 # ★ 2026-11-14 ドライバで、X / Y それぞれ絶対値からこの値を引く (この値以下は 0)。X も Y も 0 なら入力の知らせを出さない
@@ -198,6 +200,17 @@ config SPLIT54TP_TP_FIX
     bool
     default $(dt_compat_enabled,$(DT_COMPAT_ZMK_BEHAVIOR_TP_FIX))
     depends on SPLIT54TP_LPPS_RESCUE
+
+# ★ 2026-12-14 (keyboard-project/docs/rev7-修正計画.md 手順 457、作者の構成) 上流のドライバ (CONFIG_LPPS=y) のときの
+#   キーマップの TP 校正 (&tpcalib) と TP 復旧 (&tpfix) の受け口。キーマップを変えずに済むように、同じ compatible で作る。
+#   &tpcalib = 上流のドライバの校正 (lpps_request_write) を、押した側で、ドリフトの値が来ているときだけ頼む
+#              (2026-11-14 より前の形。src/behaviors/behavior_tp_calib_upstream.c)。
+#   &tpfix   = 何もしない (MOTION が High のときに LPPS を読まないため。src/behaviors/behavior_tp_fix_upstream.c)。
+#   左右どちらのビルドにも要る (押した側で動く)。
+config SPLIT54TP_TP_KEYS_UPSTREAM
+    bool
+    default $(dt_compat_enabled,$(DT_COMPAT_ZMK_BEHAVIOR_TP_FIX))
+    depends on LPPS && INPUT
 
 # ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 434、試し B) 右 (セントラル) の OLED を描き直さない。
 #   起動のときに「TEST B」「QUIET」を 1 回書いたあとは、TP 復旧・TP 校正の結果を出すときだけ書く

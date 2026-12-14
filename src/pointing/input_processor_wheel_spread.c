@@ -24,6 +24,21 @@
  *   手元のまね: 1 クリック 40 / 80 / 120 / 150 ms → 送る間 26〜29 / 53〜58 / 80〜87 / 100〜109 ms
  *   (前は 20〜40 / 40〜80 / 60〜100 / 75〜145 ms。150 ms は max-step-ms を 80 → 120 にした分も入る)。
  *   W5 (×1)・W7 (×2)・W8・W9 のように 1 回の目盛りの数が変わらない段では、前と同じ間になる。
+ *
+ * ★ 2026-12-15 (keyboard-project/docs/rev7-修正計画.md 手順 477) 知らせの間隔を、時定数 smooth-ms でゆっくりならせるようにした。
+ *   ユーザー: 「TPでのスクロールの方がよりなめらかです。」→ 記録のページで比べた (手順 476): 1 回の量・回数は TP の速めと
+ *   エンコーダ W7 で近いが、エンコーダは送る間が 17〜89 ms とばらつき (TP の速めは 43〜67 ms)、Mac の加速で 1 回の量も上下した。
+ *   指でなでるたびに「速くなって止まる」をくり返すので、前の「1 ノッチごとに半分の重みで追う」では、なでている間は 25 ms ほど、
+ *   なで終わりで目盛りが尽きて 75〜85 ms 空く、をくり返していた (手元のまね enc_smooth_sim.py でも同じ形が出た)。
+ *   ・smooth-ms > 0 のとき: ならした間隔 += (今の間隔 − ならした間隔) × dt ÷ (dt + smooth-ms)
+ *     (dt = 前の知らせからの時間。TP の smooth-ms と同じ考え。50 ms おきなら 1/5、100 ms おきなら 1/3 の重み)。
+ *     なでている間は少しゆっくり送ってためておき、なで終わりの間もその速さで送り続ける。
+ *   ・たまりが 2 回の知らせの分を超えたときの追いつきも、「2 回分 ÷ 残り」の倍率で少しずつ速くする
+ *     (前は 2 回分を超えたとたんに間が半分になり、それも跳びになっていた)。
+ *   ・smooth-ms = 0 なら前と同じ (半分の重み、追いつきも前と同じ)。
+ *   手元のまね (W7、速くなでる 4 ノッチ 50 ms・なでる間 270 ms、慣性あり): 送る間のばらつき 0.44 → 0.27、
+ *   隣どうしで間が 2 倍以上ちがう所 14 → 3 回。代わりに、なでて回すときの遅れが平均 67 → 207 ms (慣性なしで数えた値)。
+ *   一定の速さで回すときは、間も遅れもほぼ前と同じ (60 ms おき: 遅れ 16 → 17 ms)。
  */
 
 #define DT_DRV_COMPAT zmk_input_processor_wheel_spread
@@ -54,6 +69,7 @@ struct spread_config {
     uint16_t min_step_ms;   /* 目盛りどうしの間の下限 */
     uint16_t max_step_ms;   /* 目盛りどうしの間の上限 */
     uint16_t max_backlog;   /* ためておく目盛りの上限。超えた分はまとめて送る */
+    uint16_t smooth_ms;     /* ★ 2026-12-15 (手順 477) 知らせの間隔をならす時定数。0 = 前と同じ (1 ノッチごとに半分の重み) */
 };
 
 struct spread_data {
@@ -79,6 +95,10 @@ static int32_t spread_step_ms_locked(const struct spread_config *cfg, const stru
 
     /* ★ 2026-12-15 (手順 464) たまりが 2 回の知らせの分を超えたら、残りで割って速く送る (前と同じ追いつき方) */
     if (left * 16 > 2 * per16) {
+        if (cfg->smooth_ms > 0) {
+            /* ★ 2026-12-15 (手順 477) 間 × (2 回分 ÷ 残り): 2 回分を超えた分だけ少しずつ速くする (跳ばない) */
+            return CLAMP(data->avg_in16 * 2 / (16 * left), (int32_t)cfg->min_step_ms, (int32_t)cfg->max_step_ms);
+        }
         return CLAMP(data->avg_in16 / (16 * left), (int32_t)cfg->min_step_ms, (int32_t)cfg->max_step_ms);
     }
     /* ふだんは、ならした間隔 ÷ ならした 1 回の目盛りの数 (W6 なら ÷ 1.5) で、同じ間で送る */
@@ -140,7 +160,15 @@ static int spread_handle_event(const struct device *dev, struct input_event *eve
         } else if (dt > 0) {
             const int32_t dt16 = (int32_t)(dt * 16);
 
-            data->avg_in16 = (data->avg_in16 == 0) ? dt16 : (data->avg_in16 + dt16) / 2;
+            if (data->avg_in16 == 0) {
+                data->avg_in16 = dt16;
+            } else if (cfg->smooth_ms > 0) {
+                /* ★ 2026-12-15 (手順 477) 時定数 smooth-ms でならす (重み = dt ÷ (dt + smooth-ms))。
+                 *   dt ≤ SPREAD_GAP_MS (600) なので、掛け算は 9600 × 600 ほどで int32 に十分入る */
+                data->avg_in16 += (dt16 - data->avg_in16) * (int32_t)dt / ((int32_t)dt + (int32_t)cfg->smooth_ms);
+            } else {
+                data->avg_in16 = (data->avg_in16 + dt16) / 2;
+            }
         }
         /* dt == 0 (同じ ms に 2 つ) は間隔を変えない */
     }
@@ -235,6 +263,7 @@ static struct zmk_input_processor_driver_api spread_driver_api = {
         .min_step_ms = DT_INST_PROP(n, min_step_ms),                                               \
         .max_step_ms = DT_INST_PROP(n, max_step_ms),                                               \
         .max_backlog = DT_INST_PROP(n, max_backlog),                                               \
+        .smooth_ms = DT_INST_PROP(n, smooth_ms),                                                   \
     };                                                                                             \
     static struct spread_data spread_data_##n;                                                     \
     DEVICE_DT_INST_DEFINE(n, spread_init, NULL, &spread_data_##n, &spread_config_##n, POST_KERNEL,  \

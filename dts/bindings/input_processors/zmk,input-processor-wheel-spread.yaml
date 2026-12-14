@@ -28,3 +28,9 @@ properties:
     type: int
     default: 8
     description: ためておく目盛りの上限。超えた分はまとめて送る (遅れがたまらないように)
+  smooth-ms:
+    type: int
+    default: 0
+    description: >
+      ★ 2026-12-15 (手順 477) 知らせの間隔をならす時定数 (ミリ秒)。0 = 前と同じ (1 ノッチごとに半分の重み)。
+      0 より大きいと、重み = dt ÷ (dt + smooth-ms) でゆっくりならし、たまりの追いつきも少しずつ速くする

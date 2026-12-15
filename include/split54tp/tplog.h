@@ -35,6 +35,10 @@ void split54tp_tplog_calib(bool written, int ret);
  * 回数を数え、MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値が読めた (合図が出ていない止まり)
  * ときだけ A を残す */
 void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *r);
+/* ★ 2026-12-15 (手順 488) TP を使っている間、OLED に書くのを待たせたあと、書いた (src/display/status_screen.c)。
+ * waited_ms = 待った時間、since_read_ms = ドライバが最後に LPPS を読んでから、forced = 待ちきれずに書いた (TP の動きと重なった)、
+ * what = 'r' 描き直し / 'f' 1 分ごとの全部の書き直し。D を残す (本体に残すのは forced だけ) */
+void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool forced, char what);
 
 #else
 
@@ -47,5 +51,7 @@ static inline void split54tp_tplog_disp(void) {}
 static inline void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *r) {}
 static inline void split54tp_tplog_calib(bool written, int ret) {}
 static inline void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *r) {}
+static inline void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool forced,
+                                             char what) {}
 
 #endif

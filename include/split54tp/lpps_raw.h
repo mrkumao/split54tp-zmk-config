@@ -27,6 +27,13 @@ void split54tp_lpps_raw_calib(int8_t x, int8_t y);
 void split54tp_lpps_calib_written(int ret);
 
 /*
+ * ★ 2026-12-15 (keyboard-project/docs/rev7-修正計画.md 手順 488) ドライバがこの側の LPPS を最後に読み始めてからの ms
+ *   (まだ一度も読んでいなければ UINT32_MAX)。src/pointing/lpps.c にある。ほかと違い、表示の列 (src/display/status_screen.c) から呼ぶ。
+ *   I2C は使わない。MOTION の割り込み・Low のまま・見回りで読んだものだけを数える (2 秒ごとの読み直しと TP 復旧のキーは数えない)
+ */
+uint32_t split54tp_lpps_since_read_ms(void);
+
+/*
  * ★ 2026-11-18 読み取りのあと MOTION が Low のまま CONFIG_SPLIT54TP_LPPS_STUCK_MS たったので、もう一度読んだ。
  * src/pointing/lpps_rescue.c (CONFIG_SPLIT54TP_LPPS_RESCUE) が数え、TP 復旧の表示の R に出す。手順 232
  */

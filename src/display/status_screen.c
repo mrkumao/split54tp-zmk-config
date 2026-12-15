@@ -70,6 +70,15 @@
  *     ねらい: LPPS と同じ I2C の線の OLED の通信が、TP の止まりの引き金かを切り分ける (LPPS の作者の答え、
  *     https://github.com/sekigon-gonnoc/zmk-driver-lpps/issues/2 )。
  *
+ *   ★ 2026-12-15 (keyboard-project/docs/rev7-修正計画.md 手順 488) TP を使っている間は OLED に書かない (下の OLED_TP_HOLD)。
+ *     OLED と LPPS は同じ I2C の線。右の TP の記録 (手順 486) で、OLED に書いた直後 (28ms・118ms) に始まった動きで、
+ *     TP の読み取りが 0.46 秒・0.11 秒空いた (止まった)。クリック (L1・L2 の &dragclk) やレイヤーの切り替えで表示が変わると、
+ *     ちょうど TP を動かしている所に OLED の書き込みが重なる (ユーザー: Edge のポップアップ・NetSuite・Power Automate でよく止まる)。
+ *     そこで、この側の LPPS をドライバが最後に読んでから CONFIG_SPLIT54TP_OLED_TP_HOLD_MS たつまで、描き直し (render_work) と
+ *     1 分ごとの全部の書き直し (full_redraw_work) を待たせる。最長 CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS まで待ったら書く
+ *     (TP に指を置いたままでも、表示がいつまでも古いままにならないように)。待たせたときは TP の記録に D を残す。左右とも
+ *     (左は左の LPPS を見る)。画面の消灯・点灯の命令 (ZMK の display/main.c) は対象外。0 で止める (前と同じ)。
+ *
  *   作り方は ZMK 標準の画面 (app/src/display/status_screen.c と widgets/) と同じ:
  *   ZMK のイベントで状態を集め、表示の作業は表示専用のスレッド (zmk_display_work_q) で行う。
  *   https://github.com/zmkfirmware/zmk/tree/main/app/src/display
@@ -202,6 +211,14 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #endif
 /* ★ 2026-12-13 (手順 434、試し B) 右 (セントラル) の OLED を描き直さない版 (上の「★ 2026-12-13 試し B」)。左では 0 */
 #define OLED_QUIET (STATUS_CENTRAL && IS_ENABLED(CONFIG_SPLIT54TP_RIGHT_OLED_QUIET))
+/* ★ 2026-12-15 (手順 488) TP を使っている間は OLED に書かない (上の「★ 2026-12-15」)。Kconfig の SPLIT54TP_OLED_TP_HOLD_MS */
+#if defined(CONFIG_SPLIT54TP_OLED_TP_HOLD_MS) && (CONFIG_SPLIT54TP_OLED_TP_HOLD_MS > 0)
+#define OLED_TP_HOLD 1
+#include <split54tp/lpps_raw.h>
+#include <split54tp/tplog.h>
+#else
+#define OLED_TP_HOLD 0
+#endif
 
 /* ★ 2026-12-01 OS の番号 (0 から) → 大きく出す名前 (前は BT のプロファイル番号 → 名前の PROFILE_NAMES。手順 324)。
  *   並びはキーマップの os_layers の profile-layers (MAC WIN IOS ANDROID LINUX) = src/os_layers.c の OS の番号と同じにする */
@@ -1229,7 +1246,62 @@ K_MUTEX_DEFINE(pending_mutex);
 static struct status_state pending;
 static bool pending_valid;
 
+#if OLED_TP_HOLD
+/* SPLIT54TP_OLED_HOLD_CORE_BEGIN (手順 488。Mac でこの部分だけを試すときの目印) */
+/*
+ * ★ 2026-12-15 (手順 488) 今 OLED に書いてよければ 0、待つなら待つ ms (1 以上) を返す。
+ *   表示の列 (zmk_display_work_q) の中だけで呼ぶ (描き直しと 1 分ごとの書き直しは同じ列なので、hold_on・hold_first を分け合う)。
+ *   待たせていたのを書くときに D を残す (what = 'r' 描き直し / 'f' 1 分ごとの全部の書き直し)。
+ */
+static bool hold_on;
+static uint32_t hold_first;
+
+static uint32_t oled_tp_hold_wait(char what) {
+    const uint32_t now = k_uptime_get_32();
+    const uint32_t since = split54tp_lpps_since_read_ms();
+
+    if (since >= (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS) {
+        if (hold_on) {
+            hold_on = false;
+            split54tp_tplog_oled_hold(now - hold_first, since, false, what);
+        }
+        return 0;
+    }
+    if (!hold_on) {
+        hold_on = true;
+        hold_first = now;
+    }
+
+    const uint32_t waited = now - hold_first;
+
+    if (waited >= (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS) {
+        hold_on = false;
+        split54tp_tplog_oled_hold(waited, since, true, what); /* 待ちきれずに書く (TP の動きと重なる) */
+        return 0;
+    }
+
+    const uint32_t quiet_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS - since;
+    const uint32_t max_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS - waited;
+
+    return MAX(MIN(quiet_left, max_left), 1U);
+}
+/* SPLIT54TP_OLED_HOLD_CORE_END */
+
+static void render_hold_cb(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(render_hold_work, render_hold_cb);
+#endif /* OLED_TP_HOLD */
+
 static void render_work_cb(struct k_work *work) {
+#if OLED_TP_HOLD
+    /* ★ 2026-12-15 (手順 488) TP を使っている間は待たせる。待っている間に状態が変わっても、pending は最新なので 1 回書けばよい */
+    const uint32_t wait = oled_tp_hold_wait('r');
+
+    if (wait > 0) {
+        k_work_reschedule_for_queue(zmk_display_work_q(), &render_hold_work, K_MSEC(wait));
+        return;
+    }
+    (void)k_work_cancel_delayable(&render_hold_work); /* 待たせていた分も、ここで書く */
+#endif
     k_mutex_lock(&pending_mutex, K_FOREVER);
     struct status_state s = pending;
     k_mutex_unlock(&pending_mutex);
@@ -1241,6 +1313,10 @@ static void render_work_cb(struct k_work *work) {
 }
 
 K_WORK_DEFINE(render_work, render_work_cb);
+
+#if OLED_TP_HOLD
+static void render_hold_cb(struct k_work *work) { render_work_cb(NULL); }
+#endif
 
 /*
  * ★ 2026-11-21 画面全体を FULL_REDRAW_MS ごとに書き直す (上の「★ 2026-11-21」)。
@@ -1254,6 +1330,17 @@ static void full_redraw_cb(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(full_redraw_work, full_redraw_cb);
 
 static void full_redraw_cb(struct k_work *work) {
+#if OLED_TP_HOLD
+    /* ★ 2026-12-15 (手順 488) TP を使っている間は待たせる (1024 バイトで、いちばん長い書き込み) */
+    if (screen_ready && status_screen_obj != NULL) {
+        const uint32_t wait = oled_tp_hold_wait('f');
+
+        if (wait > 0) {
+            k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(wait));
+            return;
+        }
+    }
+#endif
     if (screen_ready && status_screen_obj != NULL) {
         status_refresh(NULL); /* 状態も今のものに (変わっていなければ何もしない) */
         k_mutex_lock(&pending_mutex, K_FOREVER);

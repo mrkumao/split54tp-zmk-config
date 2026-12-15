@@ -940,6 +940,22 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
     return outx != 0 || outy != 0;
 }
 
+/*
+ * ★ 2026-12-15 (keyboard-project/docs/rev7-修正計画.md 手順 488) ドライバがこの側の LPPS を最後に読み始めた時刻。
+ *   src/display/status_screen.c が、TP を使っている間 (最後に読んでから CONFIG_SPLIT54TP_OLED_TP_HOLD_MS) は OLED に書くのを
+ *   待たせるのに使う (OLED と LPPS は同じ I2C の線)。MOTION の割り込み・Low のまま・見回りで読んだもの (下の motion_work) だけを数え、
+ *   2 秒ごとの読み直しと TP 復旧のキー (src/pointing/lpps_rescue.c) は数えない。
+ */
+static atomic_t hold_read_ms;
+static atomic_t hold_read_known;
+
+uint32_t split54tp_lpps_since_read_ms(void) {
+    if (!atomic_get(&hold_read_known)) {
+        return UINT32_MAX;
+    }
+    return k_uptime_get_32() - (uint32_t)atomic_get(&hold_read_ms);
+}
+
 static void lpps_motion_work_handler(struct k_work *work) {
     struct lpps_data *data = CONTAINER_OF(work, struct lpps_data, motion_work);
     const struct device *dev = data->dev;
@@ -995,6 +1011,9 @@ static void lpps_motion_work_handler(struct k_work *work) {
     const uint32_t tplog_t0 = k_uptime_get_32();
     const char tplog_src = (char)atomic_set(&data->tplog_src, 0);
 #endif
+    /* ★ 2026-12-15 (手順 488) OLED を待たせるための「最後に読んだ時刻」(上の split54tp_lpps_since_read_ms) */
+    atomic_set(&hold_read_ms, (atomic_val_t)k_uptime_get_32());
+    atomic_set(&hold_read_known, 1);
     ret = i2c_read_dt(&cfg->i2c, transfer_bytes, sizeof(transfer_bytes));
 #if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
     const uint32_t tplog_io_ms = k_uptime_get_32() - tplog_t0;

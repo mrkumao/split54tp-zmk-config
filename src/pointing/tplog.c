@@ -17,6 +17,10 @@
  *   L 遅い (20ms 以上) か失敗した読み取り
  *   F TP 復旧のキー / C TP 校正のキー / W 校正を書いた結果 / B 起動 / Z 深い眠りに入る直前
  *     ★ 2026-12-13 (手順 449) F に、閉じる 1 バイトの読み取りの結果 (v7) を足した (b = 1 なら v7 がある。前の F は b = 0)
+ *   D ★ 2026-12-15 (手順 488) TP を使っている間、OLED に書くのを待たせた (src/display/status_screen.c)。
+ *     b = 1 なら待ちきれずに書いた (CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS。TP の動きと重なった)。v0 = 待った時間、
+ *     v1 = 書いたときの、ドライバが最後に LPPS を読んでからの時間、v2 = 何を ('r' 描き直し / 'f' 1 分ごとの全部の書き直し)、
+ *     v3 = 動きの途中か。残すのは b = 1 だけ (RAM には全部)
  *   A ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (src/pointing/lpps_rescue.c の keepalive) のうち、
  *     MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値 (基準を引いた力が引く量を超える) が
  *     読めた (合図が出ていない止まり) もの。b = 基準を引いた力、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、
@@ -31,8 +35,9 @@
  *   ・残すもの (下の「残す」) は、本体の設定の領域 (フラッシュ。ZMK の設定と同じ NVS) にも 160 件まで入れ、
  *     変わったときだけ CONFIG_SPLIT54TP_TPLOG_SAVE_MIN 分ごと・TP 復旧を押したとき・深い眠りの直前に保存する。
  *     電源スイッチで切ると、最後の保存のあとの分は消える。
- *   残す: 最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上 / 知らせ始めるまで 100ms 以上 / 直前に引く量以下の読み取りが 300ms 以上続いた /
- *         動きの途中で読み取りが 100ms 以上空いた / 読み取りの失敗 / T・L・F・C・W・B・Z・A。
+ *   残す: 最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上 / 知らせ始めるまで 100ms 以上 /
+ *         動きの途中で読み取りが 100ms 以上空いた / 読み取りの失敗 / T・L・F・C・W・B・Z・A / 上限まで待って書いた D。
+ *         ★ 2026-12-15 (手順 488)「直前に引く量以下の読み取りが 300ms 以上続いた」を外した (ふつうの動き始めで 160 件がすぐ埋まった)。
  *         TP 復旧を押すと、その前の RAM の記録 (CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT 件) も残す (止まったあとに押すと、前後が残る)。
  *   ほかに、動き始めの最初の値と、知らせ始めるまでの時間の分け方ごとの数 (全部の動き始め) も保存する。
  *
@@ -82,7 +87,7 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 #define SLOW_READ_MS 20    /* 読み取り (3 バイト) にこれ以上かかったら L */
 #define NOTE_DELAY_MS 100  /* 知らせ始めるまでがこれ以上なら残す */
 #define NOTE_GAP_MS 100    /* 動きの途中で読み取りがこれ以上空いたら残す */
-#define NOTE_PRE_MS 300    /* 直前に引く量以下の読み取りがこれ以上続いたら残す */
+#define NOTE_PRE_MS 300    /* 直前に引く量以下の読み取りがこれ以上続いた。★ 2026-12-15 (手順 488) 残す理由には使わない (下の begin_locked) */
 #define PRE_LINK_MS 500    /* 引く量以下の読み取りが、この間より近ければ「続いている」とみなす */
 #define KEYS_PER_SESSION 8
 #define NONE16 0xFFFF      /* 「ない」または 65.535 秒以上 */
@@ -369,7 +374,10 @@ static void begin_locked(uint32_t t, char src, uint8_t mag, uint8_t raw, uint8_t
     r->v[6] = since16(disp_known, last_disp_ms, t);
     r->v[7] = (uint16_t)(((uint16_t)(uint8_t)src << 8) | base10);
     pre_on = false;
-    s.keep = mag >= CONFIG_SPLIT54TP_TPLOG_BIG || r->v[4] >= NOTE_PRE_MS;
+    /* ★ 2026-12-15 (手順 488) 「直前に引く量以下の読み取りが NOTE_PRE_MS 以上続いた」だけでは残さない。
+     *   ふつうの動き始めのほとんどがこれに当たり、本体に残す 160 件が 7.5 分で埋まって、止まった所が上書きされた (手順 486)。
+     *   RAM には今までどおり入る。値 (v[4]・v[5]) も今までどおり記録する */
+    s.keep = mag >= CONFIG_SPLIT54TP_TPLOG_BIG;
 
     size_t k = 0;
 
@@ -591,6 +599,24 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
         r.v[7] = (uint16_t)rr->close_ret;
         push_locked(&r, true);
     }
+    k_spin_unlock(&lock, key);
+}
+
+/* ★ 2026-12-15 (手順 488) OLED に書くのを待たせたあと、書いた (src/display/status_screen.c の表示の列から呼ぶ) */
+void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool forced, char what) {
+    struct tplog_rec r = {0};
+
+    r.t = k_uptime_get_32();
+    r.type = 'D';
+    r.b = forced ? 1 : 0;
+    r.v[0] = cap16(waited_ms);
+    r.v[1] = cap16(since_read_ms);
+    r.v[2] = (uint16_t)(uint8_t)what;
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    r.v[3] = s.on ? 1 : 0;
+    push_locked(&r, forced);
     k_spin_unlock(&lock, key);
 }
 

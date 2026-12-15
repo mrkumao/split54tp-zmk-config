@@ -234,6 +234,22 @@ config SPLIT54TP_RIGHT_OLED_QUIET
     default n
     depends on ZMK_DISPLAY
 
+# ★ 2026-12-15 (keyboard-project/docs/rev7-修正計画.md 手順 488) TP を使っている間は OLED に書かない (src/display/status_screen.c の OLED_TP_HOLD)。
+#   OLED と LPPS は同じ I2C の線。この側の LPPS をドライバが最後に読んでから HOLD_MS たつまで、OLED の描き直しと 1 分ごとの全部の
+#   書き直しを待たせる。最長 HOLD_MAX_MS まで待ったら書く (TP の記録に D の b = 1 で残る)。左右とも (それぞれの側の LPPS を見る)。
+#   HOLD_MS = 0 で止める (前と同じ。すぐ書く)。
+config SPLIT54TP_OLED_TP_HOLD_MS
+    int "OLED: wait this long after the last LPPS read before drawing (ms, 0 = off)"
+    default 500
+    range 0 5000
+    depends on SPLIT54TP_LPPS && ZMK_DISPLAY
+
+config SPLIT54TP_OLED_TP_HOLD_MAX_MS
+    int "OLED: longest wait while the stick is in use (ms)"
+    default 5000
+    range 100 60000
+    depends on SPLIT54TP_LPPS && ZMK_DISPLAY
+
 # ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 440) TP の記録 (src/pointing/tplog.c)。
 #   動き始め・動きの終わり・押している途中の止まり・遅い読み取り・TP 復旧などを本体に記録し、残すものは設定の領域
 #   (フラッシュ) に保存する。左を USB で Mac につなぎ、keyboard-project/docs/tplog_read.py で読み出す。

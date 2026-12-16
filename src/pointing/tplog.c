@@ -14,6 +14,12 @@
  *                長さ・知らせた回数・読み取りの回数・最大の値・読み取りの間の最長・途中で押したキーの数・失敗した読み取りの数
  *   K 動いている途中にこの側のキーを押した (1 つの動きで 8 回まで)
  *   T 押している途中の止まり (src/pointing/lpps_rescue.c が数えるもの。OLED の TP 復旧の S・K と同じ)
+ *     t = 止まりの始まり、b = 終わり方、v0 = 長さ、v1 = 長さ (秒)、v2 = 止まる直前の値。
+ *     ★ 2026-12-16 (keyboard-project/docs/rev7-修正計画.md 手順 497) 止まりがなぜ終わったか (L2 = RAISE を押したら動いた、手順 494) と、
+ *     なぜ始まったか (OLED に書いた直後、手順 495) を見分けるため、次を足した (v3 の 0x8000 が立っていれば、この版の記録):
+ *       v3 = 0x8000 + 終わったときに一番新しい、この側のキーの位置 (0xFF = なし)、v4 = そのキーを押してから終わりまで、
+ *       v5 = 最後に OLED に書いてから終わりまで、v6 = 始まりより前で一番新しい OLED への書き込みから始まりまで
+ *       (直近 DISP_HIST 回より前なら「なし」)、v7 = 最後の 2 秒ごとの読み取りから終わりまで
  *   L 遅い (20ms 以上) か失敗した読み取り
  *   F TP 復旧のキー / C TP 校正のキー / W 校正を書いた結果 / B 起動 / Z 深い眠りに入る直前
  *     ★ 2026-12-13 (手順 449) F に、閉じる 1 バイトの読み取りの結果 (v7) を足した (b = 1 なら v7 がある。前の F は b = 0)
@@ -21,11 +27,15 @@
  *     b = 1 なら待ちきれずに書いた (CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS。TP の動きと重なった)。v0 = 待った時間、
  *     v1 = 書いたときの、ドライバが最後に LPPS を読んでからの時間、v2 = 何を ('r' 描き直し / 'f' 1 分ごとの全部の書き直し)、
  *     v3 = 動きの途中か。残すのは b = 1 だけ (RAM には全部)
+ *     ★ 2026-12-16 (手順 497) 本体には残さない (RAM だけ)。1 時間 15 分の 160 件のうち 44 件を占め、昼の止まりが上書きされた (手順 495)。
+ *     待たせた回数と待ちきれず書いた回数を、読み出しの見出し (od=) に出す (この起動の分。保存しない)
  *   A ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (src/pointing/lpps_rescue.c の keepalive) のうち、
  *     MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値 (基準を引いた力が引く量を超える) が
  *     読めた (合図が出ていない止まり) もの。b = 基準を引いた力、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、
  *     v4 = ドライバが最後に読んでから、v5 = 動きの途中か、v6 = 最後のキーから、v7 = 閉じる 1 バイトの結果。
  *     全部の回数は数だけ数え、読み出しの見出し (ka=) に出す (この起動の分。保存しない)
+ *     ★ 2026-12-16 (手順 497) 本体に残すのは MOTION が Low だったものだけ。High なのに押している値は RAM だけ
+ *     (置いている間に 127・63・31 のような変な値を読んだものと、軽く押している間の止まりで、止まりは T に残る。手順 495)
  *
  * ★ 2026-12-13 (手順 449) 右 (セントラル) にも入れた。見出しの side= は R。右は ZMK Studio の USB シリアルもあるが、
  *   記録は zephyr,console の口 (ボードの CDC ACM) を使う
@@ -38,6 +48,15 @@
  *   残す: 最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上 / 知らせ始めるまで 100ms 以上 /
  *         動きの途中で読み取りが 100ms 以上空いた / 読み取りの失敗 / T・L・F・C・W・B・Z・A / 上限まで待って書いた D。
  *         ★ 2026-12-15 (手順 488)「直前に引く量以下の読み取りが 300ms 以上続いた」を外した (ふつうの動き始めで 160 件がすぐ埋まった)。
+ *         ★ 2026-12-16 (手順 497) 本体の 160 件が約 1 時間 15 分で一回りし、昼の止まりが夜までに上書きされた (手順 495)。
+ *         1 日分残るように、本体に残すものを次にしぼった (RAM には今までどおり全部入る):
+ *           ・S・E は、知らせ始めるまで 100ms 以上か、動きの途中の読み取りの失敗があったものだけ
+ *             (最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上・読み取りが 100ms 以上空いた・T があった、では残さない。
+ *             空いたものは T に、最初の値の大きいものは読み出しの ★ に出る)
+ *           ・T は全部。ただし、前の止まりの終わりから STALL_CHAIN_MS 以内に始まり、2 秒ごとの読み取りの直後に終わり ('h')、
+ *             その間にこの側のキーを押していないもの (軽く押し続けている間の繰り返し) は残さず、数だけ見出し (ts=) に出す
+ *           ・L は動きの途中のものだけ。A は MOTION が Low だったものだけ。D は残さない
+ *         今夜の記録 (手順 495) に当てはめると、1 時間に約 17 件 = 160 件で約 9 時間。
  *         TP 復旧を押すと、その前の RAM の記録 (CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT 件) も残す (止まったあとに押すと、前後が残る)。
  *   ほかに、動き始めの最初の値と、知らせ始めるまでの時間の分け方ごとの数 (全部の動き始め) も保存する。
  *
@@ -86,7 +105,9 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 #define SPLIT_MS 1000      /* 動いている途中でも、これより長く読み取りがなく、次が押している値なら別の動きにする */
 #define SLOW_READ_MS 20    /* 読み取り (3 バイト) にこれ以上かかったら L */
 #define NOTE_DELAY_MS 100  /* 知らせ始めるまでがこれ以上なら残す */
-#define NOTE_GAP_MS 100    /* 動きの途中で読み取りがこれ以上空いたら残す */
+#define NOTE_GAP_MS 100    /* 動きの途中で読み取りがこれ以上空いたら★ (読み出し側)。★ 2026-12-16 (手順 497) 残す理由には使わない (T に出る) */
+#define DISP_HIST 8        /* ★ 2026-12-16 (手順 497) 止まりの始まりの前の OLED への書き込みを探すため、直近の書き込みの時刻をこの回数まで覚える */
+#define STALL_CHAIN_MS 100 /* ★ 2026-12-16 (手順 497) 前の止まりの終わりから、これ以内に始まった止まりは「続き」 */
 #define NOTE_PRE_MS 300    /* 直前に引く量以下の読み取りがこれ以上続いた。★ 2026-12-15 (手順 488) 残す理由には使わない (下の begin_locked) */
 #define PRE_LINK_MS 500    /* 引く量以下の読み取りが、この間より近ければ「続いている」とみなす */
 #define KEYS_PER_SESSION 8
@@ -187,6 +208,17 @@ static uint32_t ka_high;
 static uint32_t ka_f3;
 static uint32_t ka_f1;
 static uint32_t ka_push;
+/* ★ 2026-12-16 (手順 497) 止まりの記録 (T) に足すものと、本体に残さないものの数 (この起動の分。保存しない。見出しの od=・ts=) */
+static uint32_t disp_hist[DISP_HIST]; /* OLED に書いた時刻 (輪。disp_hist_head が次に入れる所) */
+static uint8_t disp_hist_n;
+static uint8_t disp_hist_head;
+static bool ka_known;
+static uint32_t last_ka_ms;         /* 最後の 2 秒ごとの読み取り */
+static bool stall_end_known;
+static uint32_t last_stall_end_ms;  /* 前の止まりの終わり */
+static uint32_t oled_hold_n;        /* OLED を待たせて書いた回数 */
+static uint32_t oled_forced_n;      /* そのうち待ちきれず書いた回数 */
+static uint32_t stall_skip_n;       /* 本体に残さなかった止まり (軽く押し続けている間の繰り返し) */
 
 static K_SEM_DEFINE(wake, 0, 1);
 static atomic_t save_req;
@@ -336,7 +368,8 @@ static void end_locked(char kind) {
     e.v[6] = s.fails;
     e.v[7] = s.base10;
 
-    const bool keepit = s.keep || s.max_gap >= NOTE_GAP_MS || s.fails > 0;
+    /* ★ 2026-12-16 (手順 497) 「読み取りが NOTE_GAP_MS 以上空いた」だけでは残さない (空いたのは T に残る) */
+    const bool keepit = s.keep || s.fails > 0;
 
     if (keepit && !s.start_kept) {
         keep_old_locked(s.start_idx, &s.start);
@@ -376,8 +409,10 @@ static void begin_locked(uint32_t t, char src, uint8_t mag, uint8_t raw, uint8_t
     pre_on = false;
     /* ★ 2026-12-15 (手順 488) 「直前に引く量以下の読み取りが NOTE_PRE_MS 以上続いた」だけでは残さない。
      *   ふつうの動き始めのほとんどがこれに当たり、本体に残す 160 件が 7.5 分で埋まって、止まった所が上書きされた (手順 486)。
-     *   RAM には今までどおり入る。値 (v[4]・v[5]) も今までどおり記録する */
-    s.keep = mag >= CONFIG_SPLIT54TP_TPLOG_BIG;
+     *   RAM には今までどおり入る。値 (v[4]・v[5]) も今までどおり記録する
+     * ★ 2026-12-16 (手順 497) 「最初の値が CONFIG_SPLIT54TP_TPLOG_BIG 以上」でも残さない。手順 495 では 2 秒ごとの読み取りの変な値
+     *   (31・63) が多かった。読み出しの ★ (最初の値が大きい) には今までどおり出る。残すのは知らせ始めの遅れと読み取りの失敗だけ */
+    s.keep = false;
 
     size_t k = 0;
 
@@ -409,7 +444,7 @@ static void slow_locked(uint32_t t, uint32_t io_ms, char src, int ret) {
     r.v[0] = cap16(io_ms);
     r.v[1] = (uint16_t)(int16_t)ret;
     r.v[2] = s.on ? 1 : 0;
-    push_locked(&r, true);
+    push_locked(&r, s.on); /* ★ 2026-12-16 (手順 497) 本体に残すのは動きの途中のものだけ */
 }
 
 void split54tp_tplog_read_ok(uint32_t t, uint32_t io_ms, char src, int8_t x, int8_t y, int32_t m8,
@@ -480,11 +515,28 @@ void split54tp_tplog_read_fail(uint32_t t, uint32_t io_ms, char src, int ret) {
     k_spin_unlock(&lock, key);
 }
 
+/* SPLIT54TP_TPLOG_STALL_CORE_BEGIN (手順 497。Mac の確かめで、ここから END までを取り出してコンパイルする) */
+/* ★ 2026-12-16 (手順 497) start 以前で一番新しい OLED への書き込みから start までの ms。
+ *   直近 DISP_HIST 回の中に無い (書いていない・全部 start より後) か、65 秒以上なら NONE16 */
+static uint16_t disp_before_locked(uint32_t start) {
+    uint32_t best = UINT32_MAX;
+
+    for (uint8_t i = 0; i < disp_hist_n; i++) {
+        const int32_t d = (int32_t)(start - disp_hist[i]);
+
+        if (d >= 0 && (uint32_t)d < best) {
+            best = (uint32_t)d;
+        }
+    }
+    return best == UINT32_MAX ? NONE16 : cap16(best);
+}
+
 void split54tp_tplog_stall(uint32_t dur_ms, char kind, uint8_t p) {
     const uint32_t now = k_uptime_get_32();
+    const uint32_t start = now - dur_ms;
     struct tplog_rec r = {0};
 
-    r.t = now - dur_ms; /* 止まりの始まり */
+    r.t = start; /* 止まりの始まり */
     r.type = 'T';
     r.b = (uint8_t)kind;
     r.v[0] = cap16(dur_ms);
@@ -493,10 +545,34 @@ void split54tp_tplog_stall(uint32_t dur_ms, char kind, uint8_t p) {
 
     k_spinlock_key_t key = k_spin_lock(&lock);
 
-    push_locked(&r, true);
-    if (s.on) {
-        s.keep = true;
+    /* ★ 2026-12-16 (手順 497) 終わったときの一番新しいキー・OLED への書き込み・2 秒ごとの読み取りとの近さ (上の T の説明) */
+    uint16_t key_ago = NONE16;
+
+    if (key_known) {
+        const int32_t d = (int32_t)(now - last_key_ms);
+
+        key_ago = d <= 0 ? 0 : cap16((uint32_t)d); /* 押した時刻が今より後 (同時に届いた) なら 0 */
     }
+    r.v[3] = (uint16_t)(0x8000 | (key_known ? last_key_pos : 0xFF));
+    r.v[4] = key_ago;
+    r.v[5] = since16(disp_known, last_disp_ms, now);
+    r.v[6] = disp_before_locked(start);
+    r.v[7] = since16(ka_known, last_ka_ms, now);
+
+    /* ★ 2026-12-16 (手順 497) 軽く押し続けている間の繰り返し (前の止まりの終わりのすぐあとに始まり、2 秒ごとの読み取りの直後に終わり、
+     *   その間にキーを押していない) は本体に残さない。手順 495 では 4 秒ずつの止まりが続き、本体の記録を埋めていた。
+     *   止まりの数 (lpps_rescue.c の S・K) は今までどおり数える。前は動きの途中なら、その動きの S・E も残していた (s.keep) が、やめた */
+    const bool chained = stall_end_known && (int32_t)(start - last_stall_end_ms) >= 0 &&
+                         start - last_stall_end_ms <= STALL_CHAIN_MS;
+    const bool key_during = key_ago != NONE16 && key_ago <= dur_ms;
+    const bool keepit = !(chained && kind == 'h' && !key_during);
+
+    stall_end_known = true;
+    last_stall_end_ms = now;
+    if (!keepit) {
+        stall_skip_n++;
+    }
+    push_locked(&r, keepit);
     k_spin_unlock(&lock, key);
 }
 
@@ -506,8 +582,14 @@ void split54tp_tplog_disp(void) {
 
     disp_known = true;
     last_disp_ms = now;
+    disp_hist[disp_hist_head] = now; /* ★ 2026-12-16 (手順 497) */
+    disp_hist_head = (uint8_t)((disp_hist_head + 1) % DISP_HIST);
+    if (disp_hist_n < DISP_HIST) {
+        disp_hist_n++;
+    }
     k_spin_unlock(&lock, key);
 }
+/* SPLIT54TP_TPLOG_STALL_CORE_END */
 
 void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *rr) {
     const uint32_t now = k_uptime_get_32();
@@ -554,10 +636,13 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     struct tplog_rec r = {0};
     uint32_t mag = 0;
     bool push = false;
-    bool keepit = false;
+    bool note = false;   /* RAM に入れる */
+    bool keepit = false; /* 本体にも残す (★ 2026-12-16 手順 497 で、RAM に入れるのと分けた) */
     k_spinlock_key_t key = k_spin_lock(&lock);
 
     ka_n++;
+    ka_known = true; /* ★ 2026-12-16 (手順 497) 止まりの記録 (T) の v7 */
+    last_ka_ms = now;
     if (rr->read_ret < 0) {
         ka_f3++;
     }
@@ -577,15 +662,16 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     }
     if (rr->motion_before == 0) {
         ka_low++;
+        note = true;
         keepit = true; /* Low なのにドライバが読んでいなかった */
     } else if (rr->motion_before == 1) {
         ka_high++;
         if (push) {
             ka_push++;
-            keepit = true; /* 合図が出ていないのに押している = 止まり */
+            note = true; /* 合図が出ていないのに押している = 止まり。★ 2026-12-16 (手順 497) RAM だけ (止まりは T に残る) */
         }
     }
-    if (keepit) {
+    if (note) {
         r.t = now;
         r.type = 'A';
         r.b = (uint8_t)MIN(mag, 255U);
@@ -597,7 +683,7 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
         r.v[5] = s.on ? 1 : 0;
         r.v[6] = since16(key_known, last_key_ms, now);
         r.v[7] = (uint16_t)rr->close_ret;
-        push_locked(&r, true);
+        push_locked(&r, keepit);
     }
     k_spin_unlock(&lock, key);
 }
@@ -616,7 +702,13 @@ void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool 
     k_spinlock_key_t key = k_spin_lock(&lock);
 
     r.v[3] = s.on ? 1 : 0;
-    push_locked(&r, forced);
+    /* ★ 2026-12-16 (手順 497) 本体には残さない (RAM だけ)。回数は見出しの od= に出す。
+     *   止まりの直前に書いたかは、止まりの記録 (T) の v6 で分かる */
+    oled_hold_n++;
+    if (forced) {
+        oled_forced_n++;
+    }
+    push_locked(&r, false);
     k_spin_unlock(&lock, key);
 }
 
@@ -811,8 +903,13 @@ static void dump(void) {
     bool son;
     uint16_t boot;
     uint32_t ka[6];
+    uint32_t od[2]; /* ★ 2026-12-16 (手順 497) */
+    uint32_t ts;
     k_spinlock_key_t key = k_spin_lock(&lock);
 
+    od[0] = oled_hold_n;
+    od[1] = oled_forced_n;
+    ts = stall_skip_n;
     m = meta;
     rt = ram_total;
     son = s.on;
@@ -827,17 +924,19 @@ static void dump(void) {
 
     out_ok = true;
     /* ★ 2026-12-13 (手順 449) ka= 2 秒ごとの読み取りの数 (全部,Low,High,3 バイトの失敗,1 バイトの失敗,High なのに押している)、
-     *   kams= その間隔 (0 = 試し A。読み取りなし) */
+     *   kams= その間隔 (0 = 試し A。読み取りなし)
+     * ★ 2026-12-16 (手順 497) od= OLED を待たせて書いた回数,そのうち待ちきれず書いた回数、ts= 本体に残さなかった止まり (この起動の分) */
     snprintk(b, sizeof(b),
              "#TPLOG %d side=%c boot=%u now=%u keep=%u/%d total=%u ram=%u/%d sessions=%u dz=%d "
-             "reads=%d big=%d moving=%d kams=%d ka=%u,%u,%u,%u,%u,%u\n",
+             "reads=%d big=%d moving=%d kams=%d ka=%u,%u,%u,%u,%u,%u od=%u,%u ts=%u\n",
              TPLOG_VER, IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL) ? 'R' : 'L', (unsigned int)boot,
              (unsigned int)k_uptime_get_32(), (unsigned int)m.count, KEEP_N, (unsigned int)m.total,
              (unsigned int)MIN(rt, (uint32_t)RAM_N), RAM_N, (unsigned int)m.sessions,
              CONFIG_SPLIT54TP_LPPS_DEAD_ZONE, CONFIG_SPLIT54TP_LPPS_START_READS,
              CONFIG_SPLIT54TP_TPLOG_BIG, son ? 1 : 0, TPLOG_KA_MS,
              (unsigned int)ka[0], (unsigned int)ka[1], (unsigned int)ka[2], (unsigned int)ka[3],
-             (unsigned int)ka[4], (unsigned int)ka[5]);
+             (unsigned int)ka[4], (unsigned int)ka[5], (unsigned int)od[0], (unsigned int)od[1],
+             (unsigned int)ts);
     out_str(b);
 
     int n = snprintk(b, sizeof(b), "#HF");

@@ -261,8 +261,10 @@ config SPLIT54TP_TPLOG
     depends on SPLIT54TP_LPPS && SETTINGS && USB_DEVICE_STACK && USB_CDC_ACM && UART_INTERRUPT_DRIVEN
 
 # 動き始めの最初の値 (基準を引いた力の大きさ) がこれ以上なら、その動きを残す。ふだんの値は読み出したときの分け方 (#HF) で見る
+# ★ 2026-12-16 (keyboard-project/docs/rev7-修正計画.md 手順 497) 本体に残す理由には使わなくなった (RAM には入る)。
+#   読み出しの見出し (big=) に出し、keyboard-project/docs/tplog_read.py が「最初の値が大きい」の ★ を付けるのに使う
 config SPLIT54TP_TPLOG_BIG
-    int "TP log: keep a movement whose first value is at least this"
+    int "TP log: first value shown as big (marked when read out)"
     default 20
     depends on SPLIT54TP_TPLOG
 

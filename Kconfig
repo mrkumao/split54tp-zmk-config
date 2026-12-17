@@ -252,6 +252,15 @@ config SPLIT54TP_OLED_TP_HOLD_MAX_MS
     range 0 60000
     depends on SPLIT54TP_LPPS && ZMK_DISPLAY
 
+# ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 520) 1 分ごとの全部の書き直し (1024 バイト) だけは、
+#   ドライバが LPPS を読まない時間がこの長さになるまで待つ (0 = HOLD_MS と同じ。前と同じ)。ふだんの描き直しは HOLD_MS のまま。
+#   手順 517: 読み取りが 0.1 秒空いて全部の書き直しを始めた 24 ms 後に押し始め、書き込みと重なって約 8 秒止まった。
+config SPLIT54TP_OLED_TP_HOLD_FULL_MS
+    int "OLED: quiet time before the one-minute full redraw (ms, 0 = same as HOLD_MS)"
+    default 0
+    range 0 60000
+    depends on SPLIT54TP_LPPS && ZMK_DISPLAY
+
 # ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 509) HOLD_MAX_MS まで待っても、ドライバが最後に「押していた」(引く量を超えた)
 #   値を読んでから HOLD_MS たっていなければ (TP を動かしている途中)、まだ書かずに待つ。待ち始めから最長 HOLD_MOTION_MAX_MS まで。
 #   弱い値 (引く量以下) の読み取りだけが続くとき (指を軽く乗せているだけ) は、今までどおり HOLD_MAX_MS で書く。

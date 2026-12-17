@@ -1277,29 +1277,45 @@ static bool pending_valid;
 /* SPLIT54TP_OLED_HOLD_CORE_BEGIN (手順 488。Mac でこの部分だけを試すときの目印) */
 /*
  * ★ 2026-12-15 (手順 488) 今 OLED に書いてよければ 0、待つなら待つ ms (1 以上) を返す。
- *   表示の列 (zmk_display_work_q) の中だけで呼ぶ (描き直しと 1 分ごとの書き直しは同じ列なので、hold_on・hold_first を分け合う)。
+ *   表示の列 (zmk_display_work_q) の中だけで呼ぶ (描き直しと 1 分ごとの書き直しは同じ列なので、同時には走らない。
+ *   手順 520 から hold_on・hold_first は描き直しと書き直しで別々)。
  *   待たせていたのを書くときに D を残す (what = 'r' 描き直し / 'f' 1 分ごとの全部の書き直し)。
  */
-static bool hold_on;
-static uint32_t hold_first;
+/*
+ * ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 520) 描き直し ('r') と 1 分ごとの全部の書き直し ('f') で、
+ *   待つ長さと hold_on・hold_first を分けた ([0] = 'r'、[1] = 'f')。
+ *   'f' は、読み取りが CONFIG_SPLIT54TP_OLED_TP_HOLD_FULL_MS (0 なら HOLD_MS と同じ) 空くまで待つ。'r' は前と同じく HOLD_MS。
+ *   手順 517: 読み取りが 0.1 秒空いたので 'f' (1024 バイト) を書き始めた 24 ms 後に押し始め、書き込みと重なって約 8 秒止まった。
+ *   'f' は届かなかった書き込みを直すための保険なので、TP の操作が本当に途切れるまで遅らせてよい。
+ */
+#if defined(CONFIG_SPLIT54TP_OLED_TP_HOLD_FULL_MS) && (CONFIG_SPLIT54TP_OLED_TP_HOLD_FULL_MS > 0)
+#define OLED_HOLD_FULL_QUIET_MS CONFIG_SPLIT54TP_OLED_TP_HOLD_FULL_MS
+#else
+#define OLED_HOLD_FULL_QUIET_MS CONFIG_SPLIT54TP_OLED_TP_HOLD_MS
+#endif
+static bool hold_on[2];
+static uint32_t hold_first[2];
 
 static uint32_t oled_tp_hold_wait(char what) {
+    const int k = (what == 'f') ? 1 : 0;
+    const uint32_t quiet =
+        (k == 1) ? (uint32_t)OLED_HOLD_FULL_QUIET_MS : (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS;
     const uint32_t now = k_uptime_get_32();
     const uint32_t since = split54tp_lpps_since_read_ms();
 
-    if (since >= (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS) {
-        if (hold_on) {
-            hold_on = false;
-            split54tp_tplog_oled_hold(now - hold_first, since, false, what);
+    if (since >= quiet) {
+        if (hold_on[k]) {
+            hold_on[k] = false;
+            split54tp_tplog_oled_hold(now - hold_first[k], since, false, what);
         }
         return 0;
     }
-    if (!hold_on) {
-        hold_on = true;
-        hold_first = now;
+    if (!hold_on[k]) {
+        hold_on[k] = true;
+        hold_first[k] = now;
     }
 
-    const uint32_t quiet_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS - since;
+    const uint32_t quiet_left = quiet - since;
 
 #if CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS == 0
     /* ★ 2026-12-17 (手順 513) 最長を設けない: ドライバが読み続けている間 (読み取りの空きが HOLD_MS 未満) は、いつまでも書かない。
@@ -1307,7 +1323,7 @@ static uint32_t oled_tp_hold_wait(char what) {
      *   指を TP に乗せている間は OLED の表示が変わらない (離して 0.1 秒たてば書く) */
     return MAX(quiet_left, 1U);
 #else
-    const uint32_t waited = now - hold_first;
+    const uint32_t waited = now - hold_first[k];
 
     if (waited >= (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS) {
         /* ★ 2026-12-17 (手順 509) TP を動かしている途中 (押していた読み取りから HOLD_MS たっていない) は、まだ書かない。
@@ -1322,7 +1338,7 @@ static uint32_t oled_tp_hold_wait(char what) {
 
             return MAX(MIN(act_left, motion_left), 1U);
         }
-        hold_on = false;
+        hold_on[k] = false;
         split54tp_tplog_oled_hold(waited, since, true, what); /* 待ちきれずに書く (TP の動きと重なる) */
         return 0;
     }

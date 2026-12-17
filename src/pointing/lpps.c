@@ -834,6 +834,21 @@ static uint64_t lpps_isqrt(uint64_t v) {
 }
 
 /*
+ * ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 509) ドライバが最後に「押していた」(引く量を超えた) 値を読んだ時刻。
+ *   src/display/status_screen.c が、TP を動かしている途中は OLED に待ちきれずに書かないのに使う (下の lpps_filter で入れる)。
+ *   手順 508: 動かしている途中に OLED に書いた直後に、LPPS が MOTION を出さなくなった。
+ */
+static atomic_t hold_active_ms;
+static atomic_t hold_active_known;
+
+uint32_t split54tp_lpps_since_active_ms(void) {
+    if (!atomic_get(&hold_active_known)) {
+        return UINT32_MAX;
+    }
+    return k_uptime_get_32() - (uint32_t)atomic_get(&hold_active_ms);
+}
+
+/*
  * ★ 2026-11-15 差し引く (力の大きさで) と、動き始めの判定。知らせる値があれば true を返し、*ox / *oy に入れる。
  *   長さ m が引く量以下 → 0 (止まっている。端数と数を捨てる)。
  *   止まっている状態からは、引く量を超えた読み取りが CONFIG_SPLIT54TP_LPPS_START_READS 回続くまで知らせない。
@@ -879,6 +894,10 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
 #endif
         return false;
     }
+
+    /* ★ 2026-12-17 (手順 509) OLED を待たせるための「最後に押していた時刻」(上の split54tp_lpps_since_active_ms) */
+    atomic_set(&hold_active_ms, (atomic_val_t)k_uptime_get_32());
+    atomic_set(&hold_active_known, 1);
 
 #if LPPS_WATCH
     /* ★ 2026-11-27 (手順 293) 押している (引く量を超えた) → 見回りの窓をここから測る */

@@ -34,6 +34,13 @@ void split54tp_lpps_calib_written(int ret);
 uint32_t split54tp_lpps_since_read_ms(void);
 
 /*
+ * ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 509) ドライバが最後に「押していた」(引く量を超えた) 値を読んでからの ms
+ *   (まだ一度も無ければ UINT32_MAX)。src/pointing/lpps.c にある。表示の列 (src/display/status_screen.c) から呼ぶ。I2C は使わない。
+ *   TP を動かしている途中は、OLED に待ちきれずに書かない (CONFIG_SPLIT54TP_OLED_TP_HOLD_MOTION_MAX_MS) のに使う
+ */
+uint32_t split54tp_lpps_since_active_ms(void);
+
+/*
  * ★ 2026-11-18 読み取りのあと MOTION が Low のまま CONFIG_SPLIT54TP_LPPS_STUCK_MS たったので、もう一度読んだ。
  * src/pointing/lpps_rescue.c (CONFIG_SPLIT54TP_LPPS_RESCUE) が数え、TP 復旧の表示の R に出す。手順 232
  */

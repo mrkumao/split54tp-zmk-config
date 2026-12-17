@@ -250,6 +250,17 @@ config SPLIT54TP_OLED_TP_HOLD_MAX_MS
     range 100 60000
     depends on SPLIT54TP_LPPS && ZMK_DISPLAY
 
+# ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 509) HOLD_MAX_MS まで待っても、ドライバが最後に「押していた」(引く量を超えた)
+#   値を読んでから HOLD_MS たっていなければ (TP を動かしている途中)、まだ書かずに待つ。待ち始めから最長 HOLD_MOTION_MAX_MS まで。
+#   弱い値 (引く量以下) の読み取りだけが続くとき (指を軽く乗せているだけ) は、今までどおり HOLD_MAX_MS で書く。
+#   手順 508: 動かしている途中に待ちきれずに OLED に書いた直後に、LPPS が MOTION を出さなくなった (12/17 13:06 の 18 秒・12/16 の 1.31 秒)。
+#   HOLD_MAX_MS 以下にすると前と同じ (動かしている途中でも HOLD_MAX_MS で書く)。
+config SPLIT54TP_OLED_TP_HOLD_MOTION_MAX_MS
+    int "OLED: longest wait while the stick is being pushed (ms)"
+    default 3000
+    range 100 60000
+    depends on SPLIT54TP_LPPS && ZMK_DISPLAY
+
 # ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 440) TP の記録 (src/pointing/tplog.c)。
 #   動き始め・動きの終わり・押している途中の止まり・遅い読み取り・TP 復旧などを本体に記録し、残すものは設定の領域
 #   (フラッシュ) に保存する。左を USB で Mac につなぎ、keyboard-project/docs/tplog_read.py で読み出す。

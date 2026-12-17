@@ -1275,6 +1275,18 @@ static uint32_t oled_tp_hold_wait(char what) {
     const uint32_t waited = now - hold_first;
 
     if (waited >= (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS) {
+        /* ★ 2026-12-17 (手順 509) TP を動かしている途中 (押していた読み取りから HOLD_MS たっていない) は、まだ書かない。
+         *   待ち始めから最長 HOLD_MOTION_MAX_MS まで。弱い値の読み取りだけが続くとき (指を乗せているだけ) は前と同じくここで書く。
+         *   手順 508: 動かしている途中に待ちきれずに書いた直後に、LPPS が MOTION を出さなくなった */
+        const uint32_t since_act = split54tp_lpps_since_active_ms();
+
+        if (since_act < (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS &&
+            waited < (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MOTION_MAX_MS) {
+            const uint32_t act_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS - since_act;
+            const uint32_t motion_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MOTION_MAX_MS - waited;
+
+            return MAX(MIN(act_left, motion_left), 1U);
+        }
         hold_on = false;
         split54tp_tplog_oled_hold(waited, since, true, what); /* 待ちきれずに書く (TP の動きと重なる) */
         return 0;

@@ -1295,6 +1295,18 @@ static bool pending_valid;
 #endif
 static bool hold_on[2];
 static uint32_t hold_first[2];
+/*
+ * ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 536) 待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS (左 5 秒。右は 0 = しない) を超えたら、
+ *   書く前にも記録 (D、b = 2) を 1 件、本体に残す (待ちが終わらないまま電源を切っても分かるように)。待ち 1 回につき 1 度。
+ *   手順 533・534: 左の OLED が止まって見えた (左の TP はさわっていない)。左の TP が合図を出し続けて待たせたのかを確かめる
+ */
+#if defined(CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS) && (CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS > 0)
+#define OLED_HOLD_LONG 1 /* #if で使う (下の OLED_HOLD_LONG_MS は型を付けたので #if では使えない) */
+#define OLED_HOLD_LONG_MS ((uint32_t)CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS)
+static bool hold_long[2];
+#else
+#define OLED_HOLD_LONG 0
+#endif
 
 static uint32_t oled_tp_hold_wait(char what) {
     const int k = (what == 'f') ? 1 : 0;
@@ -1313,7 +1325,17 @@ static uint32_t oled_tp_hold_wait(char what) {
     if (!hold_on[k]) {
         hold_on[k] = true;
         hold_first[k] = now;
+#if OLED_HOLD_LONG
+        hold_long[k] = false;
+#endif
     }
+#if OLED_HOLD_LONG
+    /* ★ 2026-12-18 (手順 536) 上の「待ちが長くなったら、書く前にも 1 件残す」 */
+    if (!hold_long[k] && now - hold_first[k] >= OLED_HOLD_LONG_MS) {
+        hold_long[k] = true;
+        split54tp_tplog_oled_hold_long(now - hold_first[k], since, what);
+    }
+#endif
 
     const uint32_t quiet_left = quiet - since;
 

@@ -309,6 +309,18 @@ config SPLIT54TP_TPLOG_STACK
     default 2048
     depends on SPLIT54TP_TPLOG
 
+# ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 536) OLED に書くのをこの ms 以上待たせたら、その記録 (D) を
+#   本体の設定の領域 (フラッシュ) にも残す。待たせている途中でこの長さを超えたときにも 1 件残す (待ちが終わらないまま
+#   電源を切っても分かるように)。0 = 残さない (手順 497 と同じく RAM だけ)。
+#   手順 533・534: 左の OLED が止まって見えた (左の TP はさわっていない)。左の TP が合図を出し続けて待たせたのかを確かめる。
+#   左だけ 5000 にする (boards/shields/split54tp/split54tp_left.conf)。右は 0 のまま (右の本体の記録は右の TP の止まりに使うので
+#   混ぜない。右は前の版と同じ動き)。12/17 の記録では 5 秒以上の待ちは右に 1 件だけだった
+config SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS
+    int "TP log: also keep OLED waits at least this long (ms, 0 = never)"
+    default 0
+    range 0 600000
+    depends on SPLIT54TP_TPLOG
+
 # ★ 2026-11-11 LPPS の読み直し (src/pointing/lpps_rescue.c)。LPPS がある半身で左右とも
 # ★ 2026-11-14 depends on を LPPS → SPLIT54TP_LPPS に
 config SPLIT54TP_LPPS_RESCUE

@@ -29,6 +29,9 @@
  *     v3 = 動きの途中か。残すのは b = 1 だけ (RAM には全部)
  *     ★ 2026-12-16 (手順 497) 本体には残さない (RAM だけ)。1 時間 15 分の 160 件のうち 44 件を占め、昼の止まりが上書きされた (手順 495)。
  *     待たせた回数と待ちきれず書いた回数を、読み出しの見出し (od=) に出す (この起動の分。保存しない)
+ *     ★ 2026-12-18 (手順 536) 待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS (左 5 秒。右は 0 = 残さない) 以上のものは本体にも残す。
+ *     待たせている途中でその長さを超えたときにも 1 件 (b = 2。まだ書いていない) 残す。
+ *     v4 = 待った秒、v5 = 最後に押していた値を読んでから、v6 = 1 (v4・v5 がある)。手順 533・534 の左の OLED が止まって見えた件
  *   A ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (src/pointing/lpps_rescue.c の keepalive) のうち、
  *     MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値 (基準を引いた力が引く量を超える) が
  *     読めた (合図が出ていない止まり) もの。b = 基準を引いた力、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、
@@ -56,6 +59,7 @@
  *           ・T は全部。ただし、前の止まりの終わりから STALL_CHAIN_MS 以内に始まり、2 秒ごとの読み取りの直後に終わり ('h')、
  *             その間にこの側のキーを押していないもの (軽く押し続けている間の繰り返し) は残さず、数だけ見出し (ts=) に出す
  *           ・L は動きの途中のものだけ。A は MOTION が Low だったものだけ。D は残さない
+ *             (★ 2026-12-18 手順 536: 左は、5 秒以上待たせた D だけ残す)
  *         今夜の記録 (手順 495) に当てはめると、1 時間に約 17 件 = 160 件で約 9 時間。
  *         TP 復旧を押すと、その前の RAM の記録 (CONFIG_SPLIT54TP_TPLOG_FIX_CONTEXT 件) も残す (止まったあとに押すと、前後が残る)。
  *   ほかに、動き始めの最初の値と、知らせ始めるまでの時間の分け方ごとの数 (全部の動き始め) も保存する。
@@ -88,6 +92,7 @@
 #include <zmk/events/usb_conn_state_changed.h>
 #include <zmk/usb.h>
 
+#include <split54tp/lpps_raw.h> /* ★ 2026-12-18 (手順 536) split54tp_lpps_since_active_ms */
 #include <split54tp/lpps_rescue.h>
 #include <split54tp/tplog.h>
 
@@ -688,6 +693,23 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     k_spin_unlock(&lock, key);
 }
 
+/* ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 536) D の v4〜v6。
+ *   v4 = 待った秒 (v0 は 65.5 秒で頭打ちになるので)、
+ *   v5 = ドライバがこの側の LPPS で最後に「押していた」(引く量を超えた) 値を読んでから (v0 より長ければ、待っている間は
+ *        弱い値しか読んでいない = さわっていないのに合図が続いた、の手がかり)、v6 = 1 (v4・v5 がある。前の版の D は 0)。
+ *   表示の列から呼ぶ。I2C は使わない */
+#if CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS > 0
+#define OLED_KEEP(waited_ms) ((waited_ms) >= (uint32_t)CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS)
+#else
+#define OLED_KEEP(waited_ms) false /* 0 = 残さない (右。「>= 0 は常に真」の警告を出さないよう分けた) */
+#endif
+
+static void oled_hold_more(struct tplog_rec *r, uint32_t waited_ms) {
+    r->v[4] = cap16(waited_ms / 1000);
+    r->v[5] = cap16(split54tp_lpps_since_active_ms()); /* まだ一度も無ければ UINT32_MAX → なし */
+    r->v[6] = 1;
+}
+
 /* ★ 2026-12-15 (手順 488) OLED に書くのを待たせたあと、書いた (src/display/status_screen.c の表示の列から呼ぶ) */
 void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool forced, char what) {
     struct tplog_rec r = {0};
@@ -698,6 +720,7 @@ void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool 
     r.v[0] = cap16(waited_ms);
     r.v[1] = cap16(since_read_ms);
     r.v[2] = (uint16_t)(uint8_t)what;
+    oled_hold_more(&r, waited_ms);
 
     k_spinlock_key_t key = k_spin_lock(&lock);
 
@@ -708,7 +731,28 @@ void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool 
     if (forced) {
         oled_forced_n++;
     }
-    push_locked(&r, false);
+    /* ★ 2026-12-18 (手順 536) 長く待たせたもの (CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS 以上) だけは本体にも残す */
+    push_locked(&r, OLED_KEEP(waited_ms));
+    k_spin_unlock(&lock, key);
+}
+
+/* ★ 2026-12-18 (手順 536) OLED を待たせている途中で、待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS を超えた (まだ書いていない)。
+ *   D (b = 2) を本体にも残す。待ちが終わらないまま電源を切っても、待たせ始めた時刻 (t - v0) と、そのときの様子が分かる */
+void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t since_read_ms, char what) {
+    struct tplog_rec r = {0};
+
+    r.t = k_uptime_get_32();
+    r.type = 'D';
+    r.b = 2;
+    r.v[0] = cap16(waited_ms);
+    r.v[1] = cap16(since_read_ms);
+    r.v[2] = (uint16_t)(uint8_t)what;
+    oled_hold_more(&r, waited_ms);
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    r.v[3] = s.on ? 1 : 0;
+    push_locked(&r, OLED_KEEP(waited_ms));
     k_spin_unlock(&lock, key);
 }
 

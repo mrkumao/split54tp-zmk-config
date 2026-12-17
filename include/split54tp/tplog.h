@@ -37,8 +37,13 @@ void split54tp_tplog_calib(bool written, int ret);
 void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *r);
 /* ★ 2026-12-15 (手順 488) TP を使っている間、OLED に書くのを待たせたあと、書いた (src/display/status_screen.c)。
  * waited_ms = 待った時間、since_read_ms = ドライバが最後に LPPS を読んでから、forced = 待ちきれずに書いた (TP の動きと重なった)、
- * what = 'r' 描き直し / 'f' 1 分ごとの全部の書き直し。D を残す (本体に残すのは forced だけ) */
+ * what = 'r' 描き直し / 'f' 1 分ごとの全部の書き直し。D を残す (本体に残すのは forced だけ)
+ * ★ 2026-12-16 (手順 497) 本体には残さない (RAM だけ)
+ * ★ 2026-12-18 (手順 536) waited_ms が CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS 以上なら本体にも残す */
 void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool forced, char what);
+/* ★ 2026-12-18 (手順 536) OLED を待たせている途中で、待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS を超えた
+ * (まだ書いていない)。待ち 1 回につき 1 度だけ呼ぶ。D (b = 2) を本体にも残す */
+void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t since_read_ms, char what);
 
 #else
 
@@ -53,5 +58,7 @@ static inline void split54tp_tplog_calib(bool written, int ret) {}
 static inline void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *r) {}
 static inline void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool forced,
                                              char what) {}
+static inline void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t since_read_ms,
+                                                  char what) {}
 
 #endif

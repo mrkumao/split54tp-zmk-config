@@ -645,6 +645,33 @@ static bool mac_layer_active(void) {
     }
     return false;
 }
+
+/*
+ * ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 513) OLED に出すレイヤー = いちばん上の有効なレイヤー。
+ *   ただし、クリックを押している間だけ重なる DRAG レイヤー (キーマップの display-name "Drag"。中身はすべて &trans) は飛ばし、
+ *   その下のレイヤー (L1・L2 など) を出す。クリックのたびに OLED に書かないため (手順 512: OLED に書いた直後の TP の止まり)。
+ *   ZMK 641514a の zmk_keymap_highest_layer_active と同じく、上 (大きい番号) から探す (番号 = index、有効かと名前は id で聞く)
+ */
+#define DRAG_LAYER_NAME "Drag"
+
+static zmk_keymap_layer_index_t shown_layer_index(void) {
+    const zmk_keymap_layer_index_t top = zmk_keymap_highest_layer_active();
+
+    for (int i = (int)top; i >= 0; i--) {
+        const zmk_keymap_layer_id_t id = zmk_keymap_layer_index_to_id((zmk_keymap_layer_index_t)i);
+
+        if (id == ZMK_KEYMAP_LAYER_ID_INVAL || !zmk_keymap_layer_active(id)) {
+            continue;
+        }
+        const char *name = zmk_keymap_layer_name(id);
+
+        if (name != NULL && strcmp(name, DRAG_LAYER_NAME) == 0) {
+            continue;
+        }
+        return (zmk_keymap_layer_index_t)i;
+    }
+    return top;
+}
 #endif
 
 /*
@@ -668,7 +695,7 @@ static struct status_state gather_state(const zmk_event_t *eh) {
     s.ble_bonded = !zmk_ble_active_profile_is_open();
 #endif
 
-    zmk_keymap_layer_index_t layer_index = zmk_keymap_highest_layer_active();
+    zmk_keymap_layer_index_t layer_index = shown_layer_index(); /* ★ 2026-12-17 (手順 513) Drag は飛ばす */
     const char *layer_name = zmk_keymap_layer_name(zmk_keymap_layer_index_to_id(layer_index));
     if (layer_name != NULL && layer_name[0] != '\0') {
         strncpy(s.layer_name, layer_name, OLEDSYNC_LAYER_NAME_LEN);
@@ -1272,6 +1299,14 @@ static uint32_t oled_tp_hold_wait(char what) {
         hold_first = now;
     }
 
+    const uint32_t quiet_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS - since;
+
+#if CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS == 0
+    /* ★ 2026-12-17 (手順 513) 最長を設けない: ドライバが読み続けている間 (読み取りの空きが HOLD_MS 未満) は、いつまでも書かない。
+     *   手順 511・512: 押していても弱い値でも、読み続けている最中に書いた直後に LPPS が MOTION を出さなくなった (10〜18 秒)。
+     *   指を TP に乗せている間は OLED の表示が変わらない (離して 0.1 秒たてば書く) */
+    return MAX(quiet_left, 1U);
+#else
     const uint32_t waited = now - hold_first;
 
     if (waited >= (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS) {
@@ -1292,10 +1327,10 @@ static uint32_t oled_tp_hold_wait(char what) {
         return 0;
     }
 
-    const uint32_t quiet_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS - since;
     const uint32_t max_left = (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS - waited;
 
     return MAX(MIN(quiet_left, max_left), 1U);
+#endif
 }
 /* SPLIT54TP_OLED_HOLD_CORE_END */
 

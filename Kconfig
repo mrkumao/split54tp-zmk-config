@@ -244,10 +244,12 @@ config SPLIT54TP_OLED_TP_HOLD_MS
     range 0 5000
     depends on SPLIT54TP_LPPS && ZMK_DISPLAY
 
+# ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 513) 0 = 最長を設けない (読み取りが HOLD_MS 空くまで、いつまでも待つ。
+#   待ちきれずに書くことは無い。下の HOLD_MOTION_MAX_MS も使わない)。前は 100〜60000 だけだった。
 config SPLIT54TP_OLED_TP_HOLD_MAX_MS
-    int "OLED: longest wait while the stick is in use (ms)"
+    int "OLED: longest wait while the stick is in use (ms, 0 = no limit)"
     default 5000
-    range 100 60000
+    range 0 60000
     depends on SPLIT54TP_LPPS && ZMK_DISPLAY
 
 # ★ 2026-12-17 (keyboard-project/docs/rev7-修正計画.md 手順 509) HOLD_MAX_MS まで待っても、ドライバが最後に「押していた」(引く量を超えた)

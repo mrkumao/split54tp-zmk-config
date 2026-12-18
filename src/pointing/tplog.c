@@ -32,6 +32,8 @@
  *     ★ 2026-12-18 (手順 536) 待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS (左 5 秒。右は 0 = 残さない) 以上のものは本体にも残す。
  *     待たせている途中でその長さを超えたときにも 1 件 (b = 2。まだ書いていない) 残す。
  *     v4 = 待った秒、v5 = 最後に押していた値を読んでから、v6 = 1 (v4・v5 がある)。手順 533・534 の左の OLED が止まって見えた件
+ *     ★ 2026-12-18 (手順 543) b = 2 は本体に残さない (RAM だけ)。左は 60 秒にした (split54tp_left.conf)。
+ *     手順 541: 5 秒では左の本体の 160 件のうち 130 件を占め、ほかの記録が約 3 時間分しか残らなかった。
  *   A ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (src/pointing/lpps_rescue.c の keepalive) のうち、
  *     MOTION が Low だった (ドライバが合図を拾えていなかった) か、High なのに押している値 (基準を引いた力が引く量を超える) が
  *     読めた (合図が出ていない止まり) もの。b = 基準を引いた力、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、
@@ -752,7 +754,9 @@ void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t since_read_ms, 
     k_spinlock_key_t key = k_spin_lock(&lock);
 
     r.v[3] = s.on ? 1 : 0;
-    push_locked(&r, OLED_KEEP(waited_ms));
+    /* ★ 2026-12-18 (手順 543) 本体には残さない (RAM だけ)。待ちが終わったときの D (b = 0) は、長ければ今までどおり本体にも残る。
+     *   手順 541: 1 回の長い待ちで 2 件 (b = 2 と b = 0) 残り、本体の枠を使いすぎた */
+    push_locked(&r, false);
     k_spin_unlock(&lock, key);
 }
 

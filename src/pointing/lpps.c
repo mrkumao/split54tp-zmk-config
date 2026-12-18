@@ -180,6 +180,11 @@
  *      この読み直しは、診断の版 3 の数では「押している途中」(p) に入れる。0 なら数えるだけ。
  *      押している途中の止まりは、読み直しを 250 → 100ms にしたら最長 6〜9 秒台 → 1 秒台になった (手順 394・399・402)。
  *      ただし読み直しの直後に戻ったことはなく (h0)、効く仕組みは不明。動かし始めの止まりにも効くかは不明。
+ *
+ * ★ 2026-12-18 変えた所 (keyboard-project/docs/rev7-修正計画.md 手順 543)
+ *  18. 眠っている間 (ZMK が ACTIVE でない間) は、動き始めを厳しくする (lpps_filter。CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN = 0 なら前と同じ)。
+ *      手順 542: 左は眠って OLED を消した 3〜50 秒後に、さわっていないのに 31 が 1 回出て、約 4 秒後の読み直しで 6〜9 の値が続き、
+ *      知らせが出て起きていた (約 5.5 分おき)。ZMK の activity.c は、どの入力機器の知らせも「操作」と数えて ACTIVE に戻す。
  */
 
 #include <stdint.h>
@@ -199,6 +204,9 @@
 #include <split54tp/lpps_raw.h> /* ★ 2026-11-14 */
 #include <split54tp/lpps_wq.h>  /* ★ 2026-12-02 (手順 337) */
 #include <split54tp/tplog.h>    /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
+#if CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN > 0
+#include <zmk/activity.h> /* ★ 2026-12-18 (手順 543) 眠っている間の動き始め (lpps_filter) */
+#endif
 
 LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
 
@@ -803,6 +811,11 @@ static void lpps_watch_note_active(struct lpps_data *data, int64_t now) {
 /* ★ 2026-11-15 動き始めの判定: 引く量を超えた読み取りの間がこれより空いたら、数え直す */
 #define LPPS_START_GAP_MS 200
 
+/* ★ 2026-12-18 (手順 543) 眠っている間の動き始めに要る回数 (START_READS と IDLE_START_READS の大きいほう) */
+#if CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN > 0
+#define LPPS_IDLE_NEED MAX(CONFIG_SPLIT54TP_LPPS_START_READS, CONFIG_SPLIT54TP_LPPS_IDLE_START_READS)
+#endif
+
 /* ★ 2026-11-15 (2 回目) 基準の合わせ直し: 時定数、合わせ直す範囲 (基準からの力の大きさ)、1 回に数える時間の上限
  *   引く量以下 (止まっている) は LPPS_BASE_TAU_MS、引く量を超えて LPPS_BASE_TRACK_MAX 以下 (弱く押しているかもしれない) は
  *   LPPS_BASE_TAU_SLOW_MS でゆっくり。どちらも 4 秒にすると、力 9 で押し続けたとき 2 秒ほどで止まった (手元の計算)。
@@ -910,11 +923,32 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
         data->rem_y = 0;
     }
     data->last_above_ms = now;
-    if (data->streak < UINT8_MAX) {
-        data->streak++;
-    }
-    if (data->streak < CONFIG_SPLIT54TP_LPPS_START_READS) {
-        return false; /* 動き始め: まだ続いていない (1 回だけ跳ねた値かもしれない) */
+#if CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN > 0
+    /* ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 543) 眠っている間 (ZMK が ACTIVE でない間) の動き始めは厳しくする。
+     *   基準を引いた力が CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN 以上の読み取りが、続けて LPPS_IDLE_NEED 回になるまで知らせない。
+     *   それより弱い読み取り (引く量は超えている) が混じったら数え直す。引く量以下・200ms の空きで数え直すのは上と同じ。
+     *   手順 542 で起きていた値は 6〜9 が続くか、31・63・127 が 1 回だけ。しっかり押せば、今までより数回分 (5 回で約 0.04 秒) 遅れて起きる。
+     *   知らせが出れば ZMK が ACTIVE に戻すので、そのあとは今までどおり。動き始めたあと (streak が LPPS_IDLE_NEED 以上) はここを通らない */
+    if (data->streak < LPPS_IDLE_NEED && zmk_activity_get_state() != ZMK_ACTIVITY_ACTIVE) {
+        if (m8 < CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN * 256) {
+            data->streak = 0;
+            data->rem_x = 0;
+            data->rem_y = 0;
+            return false;
+        }
+        data->streak++; /* LPPS_IDLE_NEED (20 以下) 未満なので、あふれない */
+        if (data->streak < LPPS_IDLE_NEED) {
+            return false;
+        }
+    } else
+#endif
+    {
+        if (data->streak < UINT8_MAX) {
+            data->streak++;
+        }
+        if (data->streak < CONFIG_SPLIT54TP_LPPS_START_READS) {
+            return false; /* 動き始め: まだ続いていない (1 回だけ跳ねた値かもしれない) */
+        }
     }
 
     /* ★ 2026-11-15 (3 回目) 速さの曲線。e = m − 引く量 (256 倍)。平らな幅 c、上がり始めの幅 r (= c)。

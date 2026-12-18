@@ -56,6 +56,23 @@ config SPLIT54TP_LPPS_START_READS
     range 1 20
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 543) 眠っている間 (ZMK が ACTIVE でない間) は、動き始めを厳しくする。
+#   基準を引いた力がこの値以上の読み取りが、続けて IDLE_START_READS 回 (START_READS のほうが大きければそちら) になるまで知らせない。
+#   それより弱い読み取りが混じったら数え直す。0 = しない (前と同じ)。知らせが出れば ZMK が ACTIVE に戻すので、そのあとは今までどおり。
+#   手順 542: 左は眠った 3〜50 秒後に、さわっていないのに 31 が 1 回出て、約 4 秒後に 6〜9 の値が続いて知らせが出て、
+#   起きていた (約 5.5 分おき。ZMK の activity.c はどの入力機器の知らせも「操作」と数える)。左だけ 12 にする (split54tp_left.conf)
+config SPLIT54TP_LPPS_IDLE_START_MIN
+    int "LPPS: while idle, minimum force to start reporting (0 = off)"
+    default 0
+    range 0 100
+    depends on SPLIT54TP_LPPS
+
+config SPLIT54TP_LPPS_IDLE_START_READS
+    int "LPPS: while idle, consecutive strong reads needed before reporting"
+    default 5
+    range 1 20
+    depends on SPLIT54TP_LPPS
+
 # ★ 2026-11-15 (3 回目) 速さの曲線の「平らな所」の幅 (力の大きさ)。引く量を超えて 1 までは 0 → 1、そこからこの幅の間は 1 回の読み取りで 1 のまま、
 #   その先は前と同じ傾き。弱い力の幅の中は同じ速さになり、指の力の揺れで急に速くならない (TrackPoint の "dead slow" の考え方)。0 = 平らな所なし (前と同じ)
 config SPLIT54TP_LPPS_PLATEAU
@@ -272,6 +289,16 @@ config SPLIT54TP_OLED_TP_HOLD_MOTION_MAX_MS
     range 100 60000
     depends on SPLIT54TP_LPPS && ZMK_DISPLAY
 
+# ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 543) y なら、OLED を待たせるのは「ドライバが最後に押していた値
+#   (引く量を超えた値) を読んでから」HOLD_MS (1 分ごとの書き直しは HOLD_FULL_MS) たつまで。n なら前と同じ (どんな読み取りからでも測る)。
+#   手順 541: 左はさわっていないのにドライバが弱い値を読み続け、描き直しが最長 78 秒 (起動 32 では 465 秒) 待たされた。
+#   左だけ y にする (boards/shields/split54tp/split54tp_left.conf)。危うい所 (不明): 手順 511・512 では、弱い値を読んでいる最中に
+#   書いた直後にも LPPS が MOTION を出さなくなった (右)
+config SPLIT54TP_OLED_TP_HOLD_ACTIVE_ONLY
+    bool "OLED: hold only while the stick is actually pushed (above the dead zone)"
+    default n
+    depends on SPLIT54TP_LPPS && ZMK_DISPLAY
+
 # ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 440) TP の記録 (src/pointing/tplog.c)。
 #   動き始め・動きの終わり・押している途中の止まり・遅い読み取り・TP 復旧などを本体に記録し、残すものは設定の領域
 #   (フラッシュ) に保存する。左を USB で Mac につなぎ、keyboard-project/docs/tplog_read.py で読み出す。
@@ -315,6 +342,8 @@ config SPLIT54TP_TPLOG_STACK
 #   手順 533・534: 左の OLED が止まって見えた (左の TP はさわっていない)。左の TP が合図を出し続けて待たせたのかを確かめる。
 #   左だけ 5000 にする (boards/shields/split54tp/split54tp_left.conf)。右は 0 のまま (右の本体の記録は右の TP の止まりに使うので
 #   混ぜない。右は前の版と同じ動き)。12/17 の記録では 5 秒以上の待ちは右に 1 件だけだった
+# ★ 2026-12-18 (手順 543) 左は 60000 にした。途中で超えたときの 1 件 (b = 2) は RAM だけにした (src/pointing/tplog.c)。
+#   手順 541: 5000 では左の本体の 160 件のうち 130 件を占め、ほかの記録が約 3 時間分しか残らなかった
 config SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS
     int "TP log: also keep OLED waits at least this long (ms, 0 = never)"
     default 0

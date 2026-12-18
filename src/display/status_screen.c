@@ -1299,6 +1299,7 @@ static uint32_t hold_first[2];
  * ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 536) 待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS (左 5 秒。右は 0 = しない) を超えたら、
  *   書く前にも記録 (D、b = 2) を 1 件、本体に残す (待ちが終わらないまま電源を切っても分かるように)。待ち 1 回につき 1 度。
  *   手順 533・534: 左の OLED が止まって見えた (左の TP はさわっていない)。左の TP が合図を出し続けて待たせたのかを確かめる
+ * ★ 2026-12-18 (手順 543) 左は 60 秒にした。この b = 2 は RAM だけに残す (src/pointing/tplog.c。本体の枠を使いすぎたので)
  */
 #if defined(CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS) && (CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS > 0)
 #define OLED_HOLD_LONG 1 /* #if で使う (下の OLED_HOLD_LONG_MS は型を付けたので #if では使えない) */
@@ -1313,9 +1314,19 @@ static uint32_t oled_tp_hold_wait(char what) {
     const uint32_t quiet =
         (k == 1) ? (uint32_t)OLED_HOLD_FULL_QUIET_MS : (uint32_t)CONFIG_SPLIT54TP_OLED_TP_HOLD_MS;
     const uint32_t now = k_uptime_get_32();
-    const uint32_t since = split54tp_lpps_since_read_ms();
+    const uint32_t since = split54tp_lpps_since_read_ms(); /* 記録 (D の v1) には、今までどおりこちらを残す */
+#if IS_ENABLED(CONFIG_SPLIT54TP_OLED_TP_HOLD_ACTIVE_ONLY)
+    /* ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 543) 待たせるのは「押していた値 (引く量を超えた値) を読んでから」で測る。
+     *   手順 541: 左はさわっていないのにドライバが弱い値を読み続け、描き直しが最長 78 秒 (起動 32 では 465 秒)、
+     *   1 分ごとの書き直しが最長 328 秒待たされた (待ちの記録の「最後に押していた値を読んでから」は、ほとんど 65 秒以上)。
+     *   押していた値は読み取りの一部なので、gate は since 以上 (待つ時間は今までと同じか短い)。押していない間は UINT32_MAX → すぐ書く。
+     *   危うい所 (不明): 手順 511・512 では、弱い値を読み続けている最中に書いた直後にも LPPS が MOTION を出さなくなった (右)。 */
+    const uint32_t gate = split54tp_lpps_since_active_ms();
+#else
+    const uint32_t gate = since;
+#endif
 
-    if (since >= quiet) {
+    if (gate >= quiet) {
         if (hold_on[k]) {
             hold_on[k] = false;
             split54tp_tplog_oled_hold(now - hold_first[k], since, false, what);
@@ -1337,7 +1348,7 @@ static uint32_t oled_tp_hold_wait(char what) {
     }
 #endif
 
-    const uint32_t quiet_left = quiet - since;
+    const uint32_t quiet_left = quiet - gate;
 
 #if CONFIG_SPLIT54TP_OLED_TP_HOLD_MAX_MS == 0
     /* ★ 2026-12-17 (手順 513) 最長を設けない: ドライバが読み続けている間 (読み取りの空きが HOLD_MS 未満) は、いつまでも書かない。

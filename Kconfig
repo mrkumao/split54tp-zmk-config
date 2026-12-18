@@ -61,6 +61,7 @@ config SPLIT54TP_LPPS_START_READS
 #   それより弱い読み取りが混じったら数え直す。0 = しない (前と同じ)。知らせが出れば ZMK が ACTIVE に戻すので、そのあとは今までどおり。
 #   手順 542: 左は眠った 3〜50 秒後に、さわっていないのに 31 が 1 回出て、約 4 秒後に 6〜9 の値が続いて知らせが出て、
 #   起きていた (約 5.5 分おき。ZMK の activity.c はどの入力機器の知らせも「操作」と数える)。左だけ 12 にする (split54tp_left.conf)
+# ★ 2026-12-19 (手順 546) 右も 12 にした (split54tp_right.conf)。手順 545: 右の TP も、ひとりでに出した値で右を起こしていた
 config SPLIT54TP_LPPS_IDLE_START_MIN
     int "LPPS: while idle, minimum force to start reporting (0 = off)"
     default 0

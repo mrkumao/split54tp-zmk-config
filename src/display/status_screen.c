@@ -79,6 +79,15 @@
  *     (TP に指を置いたままでも、表示がいつまでも古いままにならないように)。待たせたときは TP の記録に D を残す。左右とも
  *     (左は左の LPPS を見る)。画面の消灯・点灯の命令 (ZMK の display/main.c) は対象外。0 で止める (前と同じ)。
  *
+ *   ★ 2026-12-27 (keyboard-project/docs/rev7-修正計画.md 手順 573) レイヤーが変わってから CONFIG_SPLIT54TP_OLED_LAYER_HOLD_MS たつまで
+ *     OLED に書かない (下の OLED_LAYER_HOLD。今は右だけ 500。0 で前と同じ)。
+ *     手順 512・572: L2 を押したとき TP の読み取りが 0.1 秒空いていると、すぐ OLED に「L2」を書く。そこへ TP の押し始めが重なると、
+ *     LPPS が合図を出さなくなることがある (推定。12/17 の 18 秒・3.7 秒、12/27 の 14.4 秒)。
+ *     ・TP を使っているときは、最後に押していた (引く量を超えた) 値を読んでからも同じ時間たつまで待つ。L2 を押したままのスクロールの
+ *       合間 (0.2〜0.6 秒) に書くと、次の押し始めと重なるため。そのあとは上の OLED_TP_HOLD のとおり (読み取りが 0.1 秒空いたら書く)。
+ *     ・待っている間に元のレイヤーに戻ったら (短く押して離した、スクロールを終えて離したなど)、何も書かない。
+ *     ・左へ送るのは待たせない (左の OLED は今までどおり)。
+ *
  *   作り方は ZMK 標準の画面 (app/src/display/status_screen.c と widgets/) と同じ:
  *   ZMK のイベントで状態を集め、表示の作業は表示専用のスレッド (zmk_display_work_q) で行う。
  *   https://github.com/zmkfirmware/zmk/tree/main/app/src/display
@@ -218,6 +227,15 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
 #include <split54tp/tplog.h>
 #else
 #define OLED_TP_HOLD 0
+#endif
+/* ★ 2026-12-27 (手順 573) レイヤーが変わってから少しの間は OLED に書かない (上の「★ 2026-12-27」)。待つ仕組みは OLED_TP_HOLD と同じものを使う */
+#if OLED_TP_HOLD && !OLED_QUIET && defined(CONFIG_SPLIT54TP_OLED_LAYER_HOLD_MS)
+#if CONFIG_SPLIT54TP_OLED_LAYER_HOLD_MS > 0
+#define OLED_LAYER_HOLD 1
+#endif
+#endif
+#ifndef OLED_LAYER_HOLD
+#define OLED_LAYER_HOLD 0
 #endif
 
 /* ★ 2026-12-01 OS の番号 (0 から) → 大きく出す名前 (前は BT のプロファイル番号 → 名前の PROFILE_NAMES。手順 324)。
@@ -1273,6 +1291,37 @@ K_MUTEX_DEFINE(pending_mutex);
 static struct status_state pending;
 static bool pending_valid;
 
+#if OLED_LAYER_HOLD
+/* SPLIT54TP_OLED_LAYER_HOLD_CORE_BEGIN (手順 573。Mac でこの部分だけを試すときの目印) */
+/* ★ 2026-12-27 (手順 573) pending のレイヤー名が最後に変わった時刻。どちらも pending_mutex を持って触る */
+static uint32_t layer_change_ms;
+static bool layer_change_on; /* 変わってから、まだ HOLD_MS たっていない (たったあと、時刻が一周しても待たないように消す) */
+
+/*
+ * OLED に書くまで、あと何 ms 待つか (0 = 待たない)。pending_mutex を持って呼ぶ。
+ *   レイヤーが変わってからと、TP を最後に押していた値を読んでから (since_active。まだ無い・見ないなら UINT32_MAX) の、長いほう
+ */
+static uint32_t oled_layer_hold_left(uint32_t now, uint32_t since_active) {
+    const uint32_t hold = (uint32_t)CONFIG_SPLIT54TP_OLED_LAYER_HOLD_MS;
+    uint32_t left = 0;
+
+    if (layer_change_on) {
+        const uint32_t since = now - layer_change_ms;
+
+        if (since >= hold) {
+            layer_change_on = false;
+        } else {
+            left = hold - since;
+        }
+    }
+    if (since_active < hold) {
+        left = MAX(left, hold - since_active);
+    }
+    return left;
+}
+/* SPLIT54TP_OLED_LAYER_HOLD_CORE_END */
+#endif
+
 #if OLED_TP_HOLD
 /* SPLIT54TP_OLED_HOLD_CORE_BEGIN (手順 488。Mac でこの部分だけを試すときの目印) */
 /*
@@ -1388,6 +1437,26 @@ K_WORK_DELAYABLE_DEFINE(render_hold_work, render_hold_cb);
 #endif /* OLED_TP_HOLD */
 
 static void render_work_cb(struct k_work *work) {
+#if OLED_LAYER_HOLD
+    /* ★ 2026-12-27 (手順 573) 画面に出ているのとレイヤー名が違うときは、変わってからと TP を押し終えてから、HOLD_MS たつまで待つ */
+    k_mutex_lock(&pending_mutex, K_FOREVER);
+    const bool same = rendered_once && state_equal(&pending, &shown);
+    const bool same_layer = rendered_once && strcmp(pending.layer_name, shown.layer_name) == 0;
+    const uint32_t layer_left =
+        same_layer ? 0 : oled_layer_hold_left(k_uptime_get_32(), split54tp_lpps_since_active_ms());
+    k_mutex_unlock(&pending_mutex);
+
+    if (same) {
+        /* 待っている間に元に戻った (L2 を短く押して離したなど)。書く所が無いので、待たせていた分もやめる */
+        (void)k_work_cancel_delayable(&render_hold_work);
+        hold_on[0] = false;
+        return;
+    }
+    if (layer_left > 0) {
+        k_work_reschedule_for_queue(zmk_display_work_q(), &render_hold_work, K_MSEC(layer_left));
+        return;
+    }
+#endif
 #if OLED_TP_HOLD
     /* ★ 2026-12-15 (手順 488) TP を使っている間は待たせる。待っている間に状態が変わっても、pending は最新なので 1 回書けばよい */
     const uint32_t wait = oled_tp_hold_wait('r');
@@ -1426,6 +1495,18 @@ static void full_redraw_cb(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(full_redraw_work, full_redraw_cb);
 
 static void full_redraw_cb(struct k_work *work) {
+#if OLED_LAYER_HOLD
+    /* ★ 2026-12-27 (手順 573) レイヤーが変わった直後は、1 分ごとの書き直し (いちばん長い書き込み) も待たせる。
+     *   TP のほうは、下の oled_tp_hold_wait('f') が見る (読み取りが HOLD_FULL_MS 空くまで) */
+    k_mutex_lock(&pending_mutex, K_FOREVER);
+    const uint32_t layer_left = oled_layer_hold_left(k_uptime_get_32(), UINT32_MAX);
+    k_mutex_unlock(&pending_mutex);
+
+    if (layer_left > 0) {
+        k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(layer_left));
+        return;
+    }
+#endif
 #if OLED_TP_HOLD
     /* ★ 2026-12-15 (手順 488) TP を使っている間は待たせる (1024 バイトで、いちばん長い書き込み) */
     if (screen_ready && status_screen_obj != NULL) {
@@ -1459,6 +1540,12 @@ static void status_refresh(const zmk_event_t *eh) {
 
     k_mutex_lock(&pending_mutex, K_FOREVER);
     bool changed = !pending_valid || !state_equal(&s, &pending);
+#if OLED_LAYER_HOLD
+    if (pending_valid && strcmp(s.layer_name, pending.layer_name) != 0) {
+        layer_change_ms = k_uptime_get_32(); /* ★ 2026-12-27 (手順 573) */
+        layer_change_on = true;
+    }
+#endif
     pending = s;
     pending_valid = true;
     k_mutex_unlock(&pending_mutex);

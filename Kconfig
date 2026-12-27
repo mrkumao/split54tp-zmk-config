@@ -328,6 +328,18 @@ config SPLIT54TP_OLED_TP_HOLD_ACTIVE_ONLY
     default n
     depends on SPLIT54TP_LPPS && ZMK_DISPLAY
 
+# ★ 2026-12-27 (keyboard-project/docs/rev7-修正計画.md 手順 573) レイヤー (L1・L2 など) が変わってからこの時間は OLED に書かない
+#   (src/display/status_screen.c の OLED_LAYER_HOLD)。0 = 待たない (前と同じ)。上の HOLD_MS が 0 なら使わない。
+#   手順 512・572: L2 を押してすぐ TP を使い始めると、「L2」を書くのと押し始めが重なり、LPPS が合図を出さなくなることがある (推定)。
+#   TP を使っているときは、最後に押していた値を読んでからもこの時間たつまで待つ (スクロールの合間に書かない)。そのあとは上の HOLD_MS の
+#   決まりのまま。待っている間に元のレイヤーに戻ったら書かない。
+#   今は右だけ (boards/shields/split54tp/split54tp_right.conf)。左へ送る分は待たせない
+config SPLIT54TP_OLED_LAYER_HOLD_MS
+    int "OLED: wait this long after a layer change before drawing (ms, 0 = off)"
+    default 0
+    range 0 5000
+    depends on SPLIT54TP_LPPS && ZMK_DISPLAY
+
 # ★ 2026-12-13 (keyboard-project/docs/rev7-修正計画.md 手順 440) TP の記録 (src/pointing/tplog.c)。
 #   動き始め・動きの終わり・押している途中の止まり・遅い読み取り・TP 復旧などを本体に記録し、残すものは設定の領域
 #   (フラッシュ) に保存する。左を USB で Mac につなぎ、keyboard-project/docs/tplog_read.py で読み出す。

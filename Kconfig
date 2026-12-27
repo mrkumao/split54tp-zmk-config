@@ -74,6 +74,34 @@ config SPLIT54TP_LPPS_IDLE_START_READS
     range 1 20
     depends on SPLIT54TP_LPPS
 
+# ★ 2026-12-27 (keyboard-project/docs/rev7-修正計画.md 手順 568) スクロールの間は、動き出したあと力が DEAD_ZONE 以下に落ちても、
+#   HOLD_MIN より大きく、最後に DEAD_ZONE を超えてから HOLD_MS たっていなければ、動きを続ける。0 = しない (前と同じ)。
+#   手順 567: L2 で弱く倒すスクロールが、境目の 6 を行き来して細かく切れた。
+#   効くのは HOLD_LAYERS (レイヤーの番号のビット) のどれかが有効で、HOLD_SKIP_LAYERS のどれも有効でないときだけ。
+#   レイヤーの状態を見るので、セントラル (右) だけ。動いている間も引く (DEAD_ZONE_SUBTRACT = y) ときは使えない (引くと 0 より小さくなる)
+config SPLIT54TP_LPPS_HOLD_MIN
+    int "LPPS: while scrolling, keep reporting down to this force (0 = off)"
+    default 0
+    range 0 100
+    depends on SPLIT54TP_LPPS && !SPLIT54TP_LPPS_DEAD_ZONE_SUBTRACT
+    depends on !ZMK_SPLIT || ZMK_SPLIT_ROLE_CENTRAL
+
+config SPLIT54TP_LPPS_HOLD_MS
+    int "LPPS: longest time to keep reporting below the dead zone (ms)"
+    default 500
+    range 0 500
+    depends on SPLIT54TP_LPPS
+
+config SPLIT54TP_LPPS_HOLD_LAYERS
+    hex "LPPS: layers (bit mask) where the scroll hold works"
+    default 0x0
+    depends on SPLIT54TP_LPPS
+
+config SPLIT54TP_LPPS_HOLD_SKIP_LAYERS
+    hex "LPPS: layers (bit mask) that turn the scroll hold off"
+    default 0x0
+    depends on SPLIT54TP_LPPS
+
 # ★ 2026-11-15 (3 回目) 速さの曲線の「平らな所」の幅 (力の大きさ)。引く量を超えて 1 までは 0 → 1、そこからこの幅の間は 1 回の読み取りで 1 のまま、
 #   その先は前と同じ傾き。弱い力の幅の中は同じ速さになり、指の力の揺れで急に速くならない (TrackPoint の "dead slow" の考え方)。0 = 平らな所なし (前と同じ)
 config SPLIT54TP_LPPS_PLATEAU

@@ -185,6 +185,13 @@
  *  18. 眠っている間 (ZMK が ACTIVE でない間) は、動き始めを厳しくする (lpps_filter。CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN = 0 なら前と同じ)。
  *      手順 542: 左は眠って OLED を消した 3〜50 秒後に、さわっていないのに 31 が 1 回出て、約 4 秒後の読み直しで 6〜9 の値が続き、
  *      知らせが出て起きていた (約 5.5 分おき)。ZMK の activity.c は、どの入力機器の知らせも「操作」と数えて ACTIVE に戻す。
+ *
+ * ★ 2026-12-27 変えた所 (keyboard-project/docs/rev7-修正計画.md 手順 568)
+ *  19. スクロールの間は、動き出したあと力が引く量以下に落ちても、すぐには止めない (lpps_filter の hold。
+ *      CONFIG_SPLIT54TP_LPPS_HOLD_MIN = 0 なら前と同じ)。力が HOLD_MIN より大きく、最後に引く量を超えてから HOLD_MS たっていない間だけ、
+ *      読めた値をそのまま知らせ続ける。効くのは CONFIG_SPLIT54TP_LPPS_HOLD_LAYERS のレイヤーが有効なときだけ
+ *      (HOLD_SKIP_LAYERS のレイヤーが重なっていれば効かない = ドラッグはカーソルの動き)。カーソルの動きは今までどおり。
+ *      手順 567: L2 で弱く倒してスクロールすると、力が引く量 6 の境目を行き来して、約 80 秒の間に 50 回切れた (49 回は 0.5 秒未満)。
  */
 
 #include <stdint.h>
@@ -206,6 +213,11 @@
 #include <split54tp/tplog.h>    /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
 #if CONFIG_SPLIT54TP_LPPS_IDLE_START_MIN > 0
 #include <zmk/activity.h> /* ★ 2026-12-18 (手順 543) 眠っている間の動き始め (lpps_filter) */
+#endif
+/* ★ 2026-12-27 (手順 568、変えた所 19) スクロールの間は、弱くなってもすぐに止めない (右 = セントラルだけ。レイヤーの状態を見るため) */
+#define LPPS_HOLD (CONFIG_SPLIT54TP_LPPS_HOLD_MIN > 0)
+#if LPPS_HOLD
+#include <zmk/keymap.h>
 #endif
 
 LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
@@ -264,6 +276,9 @@ struct lpps_data {
     int32_t rem_y;
     uint8_t streak;         /* 引く量を超えた読み取りが続いた回数 */
     int64_t last_above_ms;  /* 最後に引く量を超えた時刻 */
+#if LPPS_HOLD
+    int64_t last_hold_ms;   /* ★ 2026-12-27 (手順 568) 最後に、引く量以下でも動きを続けた時刻 */
+#endif
     /* ★ 2026-11-15 (2 回目) 止まっているときの 0 の位置 (基準、65536 倍) と、前の読み取りの時刻 */
     int32_t base_x;
     int32_t base_y;
@@ -826,6 +841,22 @@ static void lpps_watch_note_active(struct lpps_data *data, int64_t now) {
 #define LPPS_BASE_HOLD_MS 500
 #define LPPS_BASE_DT_MAX_MS 250
 
+#if LPPS_HOLD
+/* ★ 2026-12-27 (手順 568、変えた所 19) 動きを続けている間は、基準を寄せない (寄せると、弱く倒している力が 0 とみなされていく) */
+BUILD_ASSERT(CONFIG_SPLIT54TP_LPPS_HOLD_MS <= LPPS_BASE_HOLD_MS,
+             "LPPS_HOLD_MS must not be longer than LPPS_BASE_HOLD_MS");
+BUILD_ASSERT(CONFIG_SPLIT54TP_LPPS_HOLD_MIN < CONFIG_SPLIT54TP_LPPS_DEAD_ZONE,
+             "LPPS_HOLD_MIN must be smaller than LPPS_DEAD_ZONE");
+
+/* スクロールのレイヤーか (右の overlay の tp_scroll / tp_hscroll と同じレイヤー)。input_listener.c と同じく、レイヤーの状態を見るだけ */
+static bool lpps_hold_layer(void) {
+    const uint32_t state = zmk_keymap_layer_state();
+
+    return (state & CONFIG_SPLIT54TP_LPPS_HOLD_LAYERS) != 0 &&
+           (state & CONFIG_SPLIT54TP_LPPS_HOLD_SKIP_LAYERS) == 0;
+}
+#endif
+
 /* ★ 2026-11-15 整数の平方根 (切り捨て)。(2 回目) 256 倍の値の 2 乗の和を入れるので 64 ビットにした */
 static uint64_t lpps_isqrt(uint64_t v) {
     uint64_t r = 0;
@@ -898,7 +929,15 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
         data->base_y += ry * dt / LPPS_BASE_TAU_MS;
     }
 
-    if (m8 <= dz8) {
+    /* ★ 2026-12-27 (手順 568、変えた所 19) 動き出したあと (streak が START_READS 以上) に弱くなっただけなら、続ける */
+    bool hold = false;
+#if LPPS_HOLD
+    hold = m8 <= dz8 && m8 > CONFIG_SPLIT54TP_LPPS_HOLD_MIN * 256 &&
+           data->streak >= CONFIG_SPLIT54TP_LPPS_START_READS &&
+           now - data->last_above_ms < CONFIG_SPLIT54TP_LPPS_HOLD_MS && lpps_hold_layer();
+#endif
+
+    if (m8 <= dz8 && !hold) {
         data->streak = 0;
         data->rem_x = 0;
         data->rem_y = 0;
@@ -912,12 +951,30 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
     atomic_set(&hold_active_ms, (atomic_val_t)k_uptime_get_32());
     atomic_set(&hold_active_known, 1);
 
+#if LPPS_HOLD
+    /* ★ 2026-12-27 (手順 568) 続けている間は、動き始めの判定を通らずに、読めた値をそのまま知らせる。
+     *   OLED は、続けている間も待たせる (上の hold_active_ms。手順 508)。
+     *   見回り (止まりの数え方) には、今までどおり「離している」と伝える (last_read_active) */
+    if (hold) {
+        data->last_hold_ms = now;
+#if LPPS_WATCH
+        data->last_read_active = false;
+#endif
+        goto report;
+    }
+#endif
+
 #if LPPS_WATCH
     /* ★ 2026-11-27 (手順 293) 押している (引く量を超えた) → 見回りの窓をここから測る */
     lpps_watch_note_active(data, now);
 #endif
 
-    if (data->streak > 0 && now - data->last_above_ms > LPPS_START_GAP_MS) {
+    /* ★ 2026-12-27 (手順 568) 間は、動きを続けた読み取り (last_hold_ms) からも測る (続けたあとに強くなったら、そのまま動く) */
+    int64_t last_move_ms = data->last_above_ms;
+#if LPPS_HOLD
+    last_move_ms = MAX(last_move_ms, data->last_hold_ms);
+#endif
+    if (data->streak > 0 && now - last_move_ms > LPPS_START_GAP_MS) {
         data->streak = 0;
         data->rem_x = 0;
         data->rem_y = 0;
@@ -951,6 +1008,9 @@ static bool lpps_filter(struct lpps_data *data, int8_t x, int8_t y, int32_t *ox,
         }
     }
 
+#if LPPS_HOLD
+report:; /* ★ 2026-12-27 (手順 568) 動きを続けているときは、ここから */
+#endif
     /* ★ 2026-11-15 (3 回目) 速さの曲線。e = m − 引く量 (256 倍)。平らな幅 c、上がり始めの幅 r (= c)。
      *   e ≤ 1: 0 → 1 へなめらかに / 1 < e ≤ 1 + c: 1 のまま (弱い力の幅の中は同じ速さ) /
      *   1 + c < e ≤ 1 + c + r: 1 + d² / 2r (d = e − 1 − c。2 次曲線でゆっくり上がり始める) /

@@ -12,6 +12,8 @@
  *                基準の大きさ・読み取りの元 (割り込み / Low のまま / 見回り)
  *   E 動きの終わり 引く量以下の読み取り (離した) か、1 秒以上読み取りがなかったあとの次の動き始め。
  *                長さ・知らせた回数・読み取りの回数・最大の値・読み取りの間の最長・途中で押したキーの数・失敗した読み取りの数
+ *     ★ 2026-12-27 (手順 568) v7 の上 8 ビット = 引く量以下に落ちても動きを続けた読み取りの数 (255 で頭打ち。
+ *     CONFIG_SPLIT54TP_LPPS_HOLD_MIN)、下 8 ビット = 基準 (前と同じ)。長さには、続けた分も入る
  *   K 動いている途中にこの側のキーを押した (1 つの動きで 8 回まで)
  *   T 押している途中の止まり (src/pointing/lpps_rescue.c が数えるもの。OLED の TP 復旧の S・K と同じ)
  *     t = 止まりの始まり、b = 終わり方、v0 = 長さ、v1 = 長さ (秒)、v2 = 止まる直前の値。
@@ -186,6 +188,7 @@ static struct {
     uint8_t max_mag;
     uint8_t keys;
     uint8_t base10;
+    uint8_t holds; /* ★ 2026-12-27 (手順 568) 引く量以下に落ちても動きを続けた読み取りの数 */
     struct tplog_rec start;
 } s;
 
@@ -373,7 +376,7 @@ static void end_locked(char kind) {
     e.v[4] = s.max_gap;
     e.v[5] = s.keys;
     e.v[6] = s.fails;
-    e.v[7] = s.base10;
+    e.v[7] = (uint16_t)(((uint16_t)s.holds << 8) | s.base10); /* ★ 2026-12-27 (手順 568) 上 8 ビット */
 
     /* ★ 2026-12-16 (手順 497) 「読み取りが NOTE_GAP_MS 以上空いた」だけでは残さない (空いたのは T に残る) */
     const bool keepit = s.keep || s.fails > 0;
@@ -491,6 +494,16 @@ void split54tp_tplog_read_ok(uint32_t t, uint32_t io_ms, char src, int8_t x, int
                 if (!s.start_out) {
                     start_out_locked(t);
                 }
+            }
+        } else if (reported) {
+            /* ★ 2026-12-27 (手順 568) 引く量以下に落ちたが、ドライバが動きを続けて知らせた。まだ終わりにしない */
+            s.t_last_active = t;
+            s.t_last_report = t;
+            if (s.reports < 0xFFFF) {
+                s.reports++;
+            }
+            if (s.holds < UINT8_MAX) {
+                s.holds++;
             }
         } else {
             end_locked('r');

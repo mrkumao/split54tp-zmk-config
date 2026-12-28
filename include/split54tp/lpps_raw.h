@@ -68,6 +68,9 @@ void split54tp_lpps_watch_high(bool failed, int8_t x, int8_t y, uint32_t dur_ms,
  *     'h' (成功した読み直しの直後) は、lpps_rescue.c が split54tp_lpps_note_reread の時刻から決める。
  */
 void split54tp_lpps_stall_begin(int64_t start_ms, uint8_t p);
+/* ★ 2026-12-28 (手順 581) 動かしている途中の止まりで、早めに 1 回だけ読んで LPPS を起こす (src/pointing/lpps_rescue.c。
+ *   ドライバの見回りから呼ぶ。LPPS 専用の列)。CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS > 0 のときだけある。p = 止まる直前の値 */
+void split54tp_lpps_early_reread(uint8_t p);
 void split54tp_lpps_stall_end(uint32_t dur_ms, char kind);
 
 /*

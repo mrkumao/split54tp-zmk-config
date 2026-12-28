@@ -43,6 +43,14 @@
  *     全部の回数は数だけ数え、読み出しの見出し (ka=) に出す (この起動の分。保存しない)
  *     ★ 2026-12-16 (手順 497) 本体に残すのは MOTION が Low だったものだけ。High なのに押している値は RAM だけ
  *     (置いている間に 127・63・31 のような変な値を読んだものと、軽く押している間の止まりで、止まりは T に残る。手順 495)
+ *   H ★ 2026-12-28 (手順 581) 止まる直前の 2 回の読み取りの受け渡し。T のすぐあとに入れる。t = 止まりの始まり (T と同じ)、
+ *     v0〜v3 = 最後の読み取りの、割り込みから読み始めまで・3 バイト・3 バイトの終わりから閉じる 1 バイトまで・閉じる 1 バイト (us)、
+ *     v4〜v7 = その 1 つ前の読み取りの同じもの (無ければ全部 0xFFFF)。b = 下 4 ビットが最後・上 4 ビットが 1 つ前の
+ *     SPLIT54TP_HS_* (include/split54tp/tplog.h)。本体に残すのは、T を残し、長さが HS_KEEP_MS 以上で、直前の値が 31・63・127 でないものだけ。
+ *     ふだんの読み取りの数と時間の分け方は、読み出しの #HS・#HW・#HR・#HG・#HC に出す (本体にも保存する。hs_stat)
+ *   Y ★ 2026-12-28 (手順 581) 止まりの途中で、早めに 1 回読んで起こした (CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS)。
+ *     b = 止まる直前の値、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、v4 = ドライバが最後に読んでから、
+ *     v5 = かかった時間 (ms)、v7 = 閉じる 1 バイトの結果。本体にも残す
  *
  * ★ 2026-12-13 (手順 449) 右 (セントラル) にも入れた。見出しの side= は R。右は ZMK Studio の USB シリアルもあるが、
  *   記録は zephyr,console の口 (ボードの CDC ACM) を使う
@@ -120,12 +128,21 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 #define NOTE_PRE_MS 300    /* 直前に引く量以下の読み取りがこれ以上続いた。★ 2026-12-15 (手順 488) 残す理由には使わない (下の begin_locked) */
 #define PRE_LINK_MS 500    /* 引く量以下の読み取りが、この間より近ければ「続いている」とみなす */
 #define KEYS_PER_SESSION 8
+#define HS_KEEP_MS 1000    /* ★ 2026-12-28 (手順 581) 止まりがこれ以上なら、直前の受け渡し (H) を本体にも残す */
+#define HS_VER 1
 #define NONE16 0xFFFF      /* 「ない」または 65.535 秒以上 */
 /* ★ 2026-12-13 (手順 449) 2 秒ごとの読み取りの間隔 (見出しの kams=)。読み直しの部品 (SPLIT54TP_LPPS_RESCUE) が無いときは 0 */
 #if defined(CONFIG_SPLIT54TP_LPPS_KEEPALIVE_MS)
 #define TPLOG_KA_MS CONFIG_SPLIT54TP_LPPS_KEEPALIVE_MS
 #else
 #define TPLOG_KA_MS 0
+#endif
+
+/* ★ 2026-12-28 (手順 581) 早めに起こすまでの時間 (見出しの early_ms=)。0 = しない */
+#if defined(CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS)
+#define TPLOG_EARLY_MS CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS
+#else
+#define TPLOG_EARLY_MS 0
 #endif
 
 BUILD_ASSERT(KEEP_N % BLOCK_RECS == 0, "KEEP_N must be a multiple of BLOCK_RECS");
@@ -153,6 +170,21 @@ struct tplog_meta {
     uint32_t hist_delay[8];
 };
 
+/* ★ 2026-12-28 (手順 581) ふだんの読み取りの受け渡しの数 (左右それぞれ、本体に保存する。meta と一緒に書く) */
+struct tplog_hs_stat {
+    uint16_t ver;
+    uint16_t rsv;
+    uint32_t n;        /* 読んだ回数 */
+    uint32_t mid_high; /* 閉じる 1 バイトの直前に MOTION がもう High だった */
+    uint32_t after_low;
+    uint32_t close_fail;
+    uint32_t read_fail;
+    uint32_t early_n; /* 早めに読んで起こした回数 */
+    uint32_t early_fail;
+    uint32_t t[4][8]; /* 割り込みから読み始めまで / 3 バイト / 間 / 閉じる 1 バイト (hs_edges の分け方ごとの数) */
+};
+
+static const uint16_t hs_edges[8] = {0, 100, 200, 300, 500, 1000, 3000, 10000}; /* us */
 static const uint8_t first_edges[16] = {0, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 32, 40, 48, 64, 96};
 static const uint16_t delay_edges[8] = {0, 10, 20, 30, 50, 100, 200, 500};
 
@@ -229,6 +261,12 @@ static uint32_t last_stall_end_ms;  /* 前の止まりの終わり */
 static uint32_t oled_hold_n;        /* OLED を待たせて書いた回数 */
 static uint32_t oled_forced_n;      /* そのうち待ちきれず書いた回数 */
 static uint32_t stall_skip_n;       /* 本体に残さなかった止まり (軽く押し続けている間の繰り返し) */
+/* ★ 2026-12-28 (手順 581) 直近の 2 回の受け渡し ([0] = 最後、[1] = その前) と、止まりに気づいたときに取っておいた分 */
+static struct tplog_hs_stat hs_stat;
+static struct split54tp_tplog_hs hs_cur[2];
+static uint8_t hs_cur_n;
+static struct split54tp_tplog_hs hs_frz[2];
+static uint8_t hs_frz_n;
 
 static K_SEM_DEFINE(wake, 0, 1);
 static atomic_t save_req;
@@ -535,6 +573,72 @@ void split54tp_tplog_read_fail(uint32_t t, uint32_t io_ms, char src, int ret) {
     k_spin_unlock(&lock, key);
 }
 
+/* ★ 2026-12-28 (手順 581) 読み取り 1 回の受け渡し */
+static void hs_count_locked(uint32_t *bins, uint16_t us) {
+    size_t k = 0;
+
+    if (us == NONE16) {
+        return; /* なし (割り込みで始まっていない読み取りの wait_us) */
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(hs_edges); i++) {
+        if (us >= hs_edges[i]) {
+            k = i;
+        }
+    }
+    bins[k]++;
+}
+
+void split54tp_tplog_hs(const struct split54tp_tplog_hs *hs) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    hs_cur[1] = hs_cur[0];
+    hs_cur[0] = *hs;
+    if (hs_cur_n < ARRAY_SIZE(hs_cur)) {
+        hs_cur_n++;
+    }
+    hs_stat.n++;
+    hs_stat.mid_high += (hs->flags & SPLIT54TP_HS_MID_HIGH) ? 1 : 0;
+    hs_stat.after_low += (hs->flags & SPLIT54TP_HS_AFTER_LOW) ? 1 : 0;
+    hs_stat.close_fail += (hs->flags & SPLIT54TP_HS_CLOSE_FAIL) ? 1 : 0;
+    hs_stat.read_fail += (hs->flags & SPLIT54TP_HS_READ_FAIL) ? 1 : 0;
+    hs_count_locked(hs_stat.t[0], hs->wait_us);
+    hs_count_locked(hs_stat.t[1], hs->read_us);
+    hs_count_locked(hs_stat.t[2], hs->gap_us);
+    hs_count_locked(hs_stat.t[3], hs->close_us);
+    k_spin_unlock(&lock, key);
+}
+
+/* 止まりに気づいた (まだ次の読み取りは来ていない)。直前の 2 回を取っておき、止まりが終わったときに T と一緒に入れる */
+void split54tp_tplog_stall_begin(void) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    hs_frz[0] = hs_cur[0];
+    hs_frz[1] = hs_cur[1];
+    hs_frz_n = hs_cur_n;
+    k_spin_unlock(&lock, key);
+}
+
+static void hs_push_locked(uint32_t start, bool keepit) {
+    struct tplog_rec h = {0};
+
+    if (hs_frz_n == 0) {
+        return;
+    }
+    h.t = start;
+    h.type = 'H';
+    for (size_t i = 0; i < ARRAY_SIZE(hs_frz); i++) {
+        const bool have = i < hs_frz_n;
+
+        h.b |= have ? (uint8_t)((hs_frz[i].flags & 0x0F) << (4 * i)) : 0;
+        h.v[4 * i + 0] = have ? hs_frz[i].wait_us : NONE16;
+        h.v[4 * i + 1] = have ? hs_frz[i].read_us : NONE16;
+        h.v[4 * i + 2] = have ? hs_frz[i].gap_us : NONE16;
+        h.v[4 * i + 3] = have ? hs_frz[i].close_us : NONE16;
+    }
+    hs_frz_n = 0;
+    push_locked(&h, keepit);
+}
+
 /* SPLIT54TP_TPLOG_STALL_CORE_BEGIN (手順 497。Mac の確かめで、ここから END までを取り出してコンパイルする) */
 /* ★ 2026-12-16 (手順 497) start 以前で一番新しい OLED への書き込みから start までの ms。
  *   直近 DISP_HIST 回の中に無い (書いていない・全部 start より後) か、65 秒以上なら NONE16 */
@@ -593,6 +697,8 @@ void split54tp_tplog_stall(uint32_t dur_ms, char kind, uint8_t p) {
         stall_skip_n++;
     }
     push_locked(&r, keepit);
+    /* ★ 2026-12-28 (手順 581) 止まる直前の受け渡し。直前の値が 31・63・127 (置いている間に出る変な値) のものは RAM だけ */
+    hs_push_locked(start, keepit && dur_ms >= HS_KEEP_MS && p != 31 && p != 63 && p != 127);
     k_spin_unlock(&lock, key);
 }
 
@@ -708,6 +814,32 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     k_spin_unlock(&lock, key);
 }
 
+/* ★ 2026-12-28 (手順 581) 動かしている途中の止まりで、早めに 1 回読んだ (src/pointing/lpps_rescue.c。LPPS 専用の列) */
+void split54tp_tplog_early(const struct split54tp_lpps_reread_result *rr, uint8_t p, uint32_t io_ms) {
+    const uint32_t now = k_uptime_get_32();
+    struct tplog_rec r = {0};
+
+    r.t = now;
+    r.type = 'Y';
+    r.b = p;
+    r.v[0] = (uint16_t)(int16_t)rr->motion_before;
+    r.v[1] = (uint16_t)rr->read_ret;
+    r.v[2] = (uint16_t)(int16_t)rr->x;
+    r.v[3] = (uint16_t)(int16_t)rr->y;
+    r.v[5] = cap16(io_ms);
+    r.v[7] = (uint16_t)rr->close_ret;
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    r.v[4] = since16(read_known, last_read_ms, now);
+    hs_stat.early_n++;
+    if (rr->read_ret < 0) {
+        hs_stat.early_fail++;
+    }
+    push_locked(&r, true);
+    k_spin_unlock(&lock, key);
+}
+
 /* ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 536) D の v4〜v6。
  *   v4 = 待った秒 (v0 は 65.5 秒で頭打ちになるので)、
  *   v5 = ドライバがこの側の LPPS で最後に「押していた」(引く量を超えた) 値を読んでから (v0 より長ければ、待っている間は
@@ -790,6 +922,7 @@ void split54tp_tplog_calib(bool written, int ret) {
 
 static struct tplog_rec save_buf[BLOCK_RECS]; /* save_mutex の中だけ */
 static struct tplog_meta save_meta;
+static struct tplog_hs_stat save_hs; /* ★ 2026-12-28 (手順 581) save_mutex の中だけ */
 
 static void save_now(void) {
     char name[16];
@@ -824,6 +957,7 @@ static void save_now(void) {
     if (d) {
         meta_dirty = false;
         save_meta = meta;
+        save_hs = hs_stat;
     }
     k_spin_unlock(&lock, key);
     if (d) {
@@ -834,6 +968,12 @@ static void save_now(void) {
             key = k_spin_lock(&lock);
             meta_dirty = true;
             k_spin_unlock(&lock, key);
+        }
+        /* ★ 2026-12-28 (手順 581) 受け渡しの数。meta を書くときだけ一緒に書く (これだけのためには書かない) */
+        const int rh = settings_save_one("tplog/h", &save_hs, sizeof(save_hs));
+
+        if (rh < 0) {
+            LOG_WRN("TP log: save handshake counts failed: %d", rh);
         }
     }
     k_mutex_unlock(&save_mutex);
@@ -857,6 +997,25 @@ static int tplog_set(const char *name, size_t len, settings_read_cb read_cb, voi
             k_spinlock_key_t key = k_spin_lock(&lock);
 
             meta = m;
+            k_spin_unlock(&lock, key);
+        }
+        return 0;
+    }
+    if (settings_name_steq(name, "h", &next) && !next) { /* ★ 2026-12-28 (手順 581) 受け渡しの数 */
+        struct tplog_hs_stat h;
+
+        if (len != sizeof(h)) {
+            return 0; /* 形が違う → 使わない */
+        }
+        const int rc = read_cb(cb_arg, &h, sizeof(h));
+
+        if (rc < 0) {
+            return rc;
+        }
+        if (h.ver == HS_VER) {
+            k_spinlock_key_t key = k_spin_lock(&lock);
+
+            hs_stat = h; /* 読み込む前に数えた分 (起動してすぐの数回) は捨てる */
             k_spin_unlock(&lock, key);
         }
         return 0;
@@ -892,6 +1051,7 @@ static int tplog_commit(void) {
         memset(&meta, 0, sizeof(meta));
         meta.ver = TPLOG_VER;
     }
+    hs_stat.ver = HS_VER; /* ★ 2026-12-28 (手順 581) */
     meta.boot++;
     cur_boot = meta.boot;
     meta_dirty = true;
@@ -957,6 +1117,32 @@ static void out_rec(char tag, const struct tplog_rec *r, unsigned int flag) {
     }
 }
 
+/* ★ 2026-12-28 (手順 581) 受け渡しの数と、時間の分け方ごとの数 (us) */
+static void out_hs(void) {
+    static struct tplog_hs_stat h; /* 記録のスレッドだけが使う (スタックを増やさない) */
+    static const char *const names[4] = {"#HW", "#HR", "#HG", "#HC"};
+    char b[160];
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    h = hs_stat;
+    k_spin_unlock(&lock, key);
+    snprintk(b, sizeof(b), "#HS n=%u mid_high=%u after_low=%u close_fail=%u read_fail=%u early=%u early_fail=%u early_ms=%d\n",
+             (unsigned int)h.n, (unsigned int)h.mid_high, (unsigned int)h.after_low,
+             (unsigned int)h.close_fail, (unsigned int)h.read_fail, (unsigned int)h.early_n,
+             (unsigned int)h.early_fail, TPLOG_EARLY_MS);
+    out_str(b);
+    for (size_t j = 0; j < ARRAY_SIZE(names); j++) {
+        int n = snprintk(b, sizeof(b), "%s", names[j]);
+
+        for (size_t i = 0; i < ARRAY_SIZE(hs_edges) && n > 0 && n < (int)sizeof(b) - 20; i++) {
+            n += snprintk(b + n, sizeof(b) - n, " %u=%u", (unsigned int)hs_edges[i],
+                          (unsigned int)h.t[j][i]);
+        }
+        out_str(b);
+        out_str("\n");
+    }
+}
+
 static void dump(void) {
     char b[256];
     struct tplog_meta m;
@@ -1015,6 +1201,7 @@ static void dump(void) {
     }
     out_str(b);
     out_str("\n");
+    out_hs(); /* ★ 2026-12-28 (手順 581) */
 
     /* 残したもの (古い順) */
     for (uint32_t i = 0; i < m.count && out_ok; i++) {
@@ -1053,6 +1240,8 @@ static void clear_all(void) {
     meta.sessions = 0;
     memset(meta.hist_first, 0, sizeof(meta.hist_first));
     memset(meta.hist_delay, 0, sizeof(meta.hist_delay));
+    memset(&hs_stat, 0, sizeof(hs_stat)); /* ★ 2026-12-28 (手順 581) */
+    hs_stat.ver = HS_VER;
     meta_dirty = true;
     memset(ram_kept, 0, sizeof(ram_kept));
     k_spin_unlock(&lock, key);

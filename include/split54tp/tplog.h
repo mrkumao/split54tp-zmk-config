@@ -16,6 +16,19 @@ struct split54tp_lpps_reread_result;
 #define SPLIT54TP_TPLOG_SRC_STUCK 's' /* 読んだあと Low のまま (CONFIG_SPLIT54TP_LPPS_STUCK_MS) */
 #define SPLIT54TP_TPLOG_SRC_WATCH 'w' /* 見回りの L (待っているのに Low) */
 
+/* ★ 2026-12-28 (手順 581) 読み取り 1 回の受け渡し (src/pointing/lpps.c の lpps_close_read)。時間は us (0xFFFF = なし。約 65 ms で頭打ち) */
+struct split54tp_tplog_hs {
+    uint16_t wait_us;  /* MOTION の割り込みから読み始めまで */
+    uint16_t read_us;  /* 3 バイトの読み取り */
+    uint16_t gap_us;   /* 3 バイトの終わりから、閉じる 1 バイトの読み始めまで */
+    uint16_t close_us; /* 閉じる 1 バイトの読み取り */
+    uint8_t flags;     /* 下の 4 つ (4 ビット) */
+};
+#define SPLIT54TP_HS_MID_HIGH BIT(0)   /* 閉じる 1 バイトの直前に、MOTION がもう High だった */
+#define SPLIT54TP_HS_AFTER_LOW BIT(1)  /* 閉じる 1 バイトの直後に、MOTION がまだ Low だった */
+#define SPLIT54TP_HS_CLOSE_FAIL BIT(2) /* 閉じる 1 バイトの失敗 */
+#define SPLIT54TP_HS_READ_FAIL BIT(3)  /* 3 バイトの失敗 */
+
 #if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
 
 /* ドライバが LPPS を読むたび (LPPS 専用の列)。t = 読み始めた時刻 (k_uptime_get_32)、io_ms = 読み取りにかかった時間。
@@ -44,6 +57,12 @@ void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_read_ms, bool 
 /* ★ 2026-12-18 (手順 536) OLED を待たせている途中で、待ちが CONFIG_SPLIT54TP_TPLOG_OLED_HOLD_KEEP_MS を超えた
  * (まだ書いていない)。待ち 1 回につき 1 度だけ呼ぶ。D (b = 2) を本体にも残す */
 void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t since_read_ms, char what);
+/* ★ 2026-12-28 (手順 581) ドライバの読み取り 1 回の受け渡し (LPPS 専用の列)。数を数え、直近の 2 回を覚える */
+void split54tp_tplog_hs(const struct split54tp_tplog_hs *hs);
+/* ★ 2026-12-28 (手順 581) 押している途中の止まりに気づいた (src/pointing/lpps.c の見回り)。直前の 2 回の受け渡しを取っておく */
+void split54tp_tplog_stall_begin(void);
+/* ★ 2026-12-28 (手順 581) 止まりの途中で、早めに 1 回読んだ (src/pointing/lpps_rescue.c)。p = 止まる直前の値、io_ms = かかった時間 */
+void split54tp_tplog_early(const struct split54tp_lpps_reread_result *r, uint8_t p, uint32_t io_ms);
 
 #else
 
@@ -60,5 +79,8 @@ static inline void split54tp_tplog_oled_hold(uint32_t waited_ms, uint32_t since_
                                              char what) {}
 static inline void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t since_read_ms,
                                                   char what) {}
+static inline void split54tp_tplog_stall_begin(void) {}
+static inline void split54tp_tplog_early(const struct split54tp_lpps_reread_result *r, uint8_t p,
+                                         uint32_t io_ms) {}
 
 #endif

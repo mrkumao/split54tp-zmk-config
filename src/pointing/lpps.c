@@ -192,6 +192,18 @@
  *      読めた値をそのまま知らせ続ける。効くのは CONFIG_SPLIT54TP_LPPS_HOLD_LAYERS のレイヤーが有効なときだけ
  *      (HOLD_SKIP_LAYERS のレイヤーが重なっていれば効かない = ドラッグはカーソルの動き)。カーソルの動きは今までどおり。
  *      手順 567: L2 で弱く倒してスクロールすると、力が引く量 6 の境目を行き来して、約 80 秒の間に 50 回切れた (49 回は 0.5 秒未満)。
+ *
+ * ★ 2026-12-28 変えた所 (keyboard-project/docs/rev7-修正計画.md 手順 581)
+ *  20. 読み取り 1 回ごとの受け渡しの時間を記録に渡す (CONFIG_SPLIT54TP_TPLOG があるときだけ。src/pointing/tplog.c の H・#HS)。
+ *      割り込みから読み始めまで・3 バイト・3 バイトの終わりから閉じる 1 バイトまでの間・閉じる 1 バイトの時間と、閉じる 1 バイトの
+ *      直前と直後の MOTION、結果。閉じる 1 バイトは今まで結果を見ていなかった (上流も同じ)。読む順番・回数は変えていない。
+ *      手順 577・578: 押している途中に、直前の 3 バイトは読めているのに LPPS が次の合図を出さない。記録に無いのは閉じる 1 バイトだけ。
+ *  21. 動きを知らせている途中で、MOTION が High のまま CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS たっても読み取りがなければ、1 回だけ
+ *      読んで LPPS を起こす (0 = しない = 前と同じ)。値は捨てる。1 つの止まりで 1 回だけ。読めたら、2 秒ごとの読み直しは
+ *      そこから 2 秒あとにずらす (src/pointing/lpps_rescue.c の split54tp_lpps_early_reread)。
+ *      手順 577: 3.73 秒の止まり 35 回のうち 33 回は、2 秒ごとの読み直しの約 1.73 秒後に戻っていた → 早く読めば早く戻る見込み。
+ *      「動きを知らせている途中」= 引く量を超えた読み取りが CONFIG_SPLIT54TP_LPPS_START_READS 回以上続いたあと。さわっていないのに
+ *      出る変な値 (31・63・127) は 1 回だけのことが多く、これで外れる。直前の値がちょうど 31・63・127 のときも読まない。
  */
 
 #include <stdint.h>
@@ -259,6 +271,15 @@ LOG_MODULE_REGISTER(lpps, CONFIG_ZMK_LOG_LEVEL);
 #define LPPS_START_STALL 0
 #endif
 
+/* ★ 2026-12-28 (手順 581、変えた所 21) 動かしている途中の止まりで、早めに 1 回だけ読む。見回り (10.) と読み直しの部品があるときだけ。
+ *   Kconfig の項目は SPLIT54TP_LPPS_WATCH_HIGH_REREAD が y だと無いので、defined も見る */
+#if LPPS_WATCH && IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE) &&                                      \
+    defined(CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS) && (CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS > 0)
+#define LPPS_EARLY_REREAD 1
+#else
+#define LPPS_EARLY_REREAD 0
+#endif
+
 struct lpps_config {
     struct i2c_dt_spec i2c;
     struct gpio_dt_spec irq_gpio;
@@ -305,6 +326,9 @@ struct lpps_data {
     int64_t stall_start_ms;
     /* ★ 2026-11-30 (手順 323、診断の版 2) 最後に読めた生の値の大きさ max(|x|, |y|)。止まりの直前の値 P として渡す */
     uint8_t last_mag;
+#if LPPS_EARLY_REREAD
+    bool early_done; /* ★ 2026-12-28 (手順 581) この止まりで、もう早めに 1 回読んだ */
+#endif
 #endif
 #if LPPS_START_STALL
     /* ★ 2026-12-10 (手順 406、変えた所 17) 動かし始めの止まり。ドライバの列 (LPPS_WQ) だけが触る
@@ -328,6 +352,7 @@ struct lpps_data {
      *   motion_work を入れた所 (SPLIT54TP_TPLOG_SRC_*。割り込みの中でも入れるので atomic) */
     int32_t tplog_m8;
     atomic_t tplog_src;
+    atomic_t tplog_irq_cyc; /* ★ 2026-12-28 (手順 581) 最後に MOTION の割り込みが来た時刻 (k_cycle_get_32) */
 #endif
 };
 
@@ -457,6 +482,48 @@ static bool lpps_is_ready(const struct device *dev) {
     // RDY pin is active LOW, so device is ready when pin is LOW
     return !gpio_pin_get_dt(&cfg->irq_gpio);
 }
+
+/*
+ * ★ 2026-12-28 (手順 581、変えた所 20) バスを閉じる 1 バイトの読み取り。することは前と同じで、記録があるときだけ、かかった時間と
+ *   前後の MOTION を記録に渡す。c0 / c1 = 3 バイトの読み取りの始まり / 終わり (k_cycle_get_32。nRF52840 では約 30us 刻み)、
+ *   read_ret = その結果、src = 読み取りの元。
+ */
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+static uint16_t lpps_cyc_us16(uint32_t from, uint32_t to) {
+    return (uint16_t)MIN(k_cyc_to_us_near32(to - from), 0xFFFEU);
+}
+
+static void lpps_close_read(const struct device *dev, uint32_t c0, uint32_t c1, int read_ret, char src) {
+    struct lpps_data *data = dev->data;
+    struct split54tp_tplog_hs hs = {0};
+    uint8_t buf[1];
+
+    if (!lpps_irq_is_active(dev)) {
+        hs.flags |= SPLIT54TP_HS_MID_HIGH;
+    }
+    const uint32_t c2 = k_cycle_get_32();
+    const int ret = lpps_i2c_read_reg(dev, 0, buf, sizeof(buf));
+    const uint32_t c3 = k_cycle_get_32();
+
+    if (lpps_irq_is_active(dev)) {
+        hs.flags |= SPLIT54TP_HS_AFTER_LOW;
+    }
+    if (ret < 0) {
+        hs.flags |= SPLIT54TP_HS_CLOSE_FAIL;
+    }
+    if (read_ret < 0) {
+        hs.flags |= SPLIT54TP_HS_READ_FAIL;
+    }
+    /* 割り込みから読み始めまで。割り込みで始まった読み取りだけ (Low のまま・見回りで始めたものは「なし」= 0xFFFF) */
+    hs.wait_us = (src == SPLIT54TP_TPLOG_SRC_IRQ)
+                     ? lpps_cyc_us16((uint32_t)atomic_get(&data->tplog_irq_cyc), c0)
+                     : 0xFFFF;
+    hs.read_us = lpps_cyc_us16(c0, c1);
+    hs.gap_us = lpps_cyc_us16(c1, c2);
+    hs.close_us = lpps_cyc_us16(c2, c3);
+    split54tp_tplog_hs(&hs);
+}
+#endif
 
 #if LPPS_STALL_POLL
 /* ★ 2026-12-09 (手順 386) 止まっている間に読んだ値を、ドライバの読み取りと同じに使う (lpps_filter は下で定義) */
@@ -727,11 +794,27 @@ static void lpps_watch_work_handler(struct k_work *work) {
                 if (!data->in_stall && data->last_read_active) {
                     data->in_stall = true;
                     data->stall_start_ms = data->last_io_ms;
+#if LPPS_EARLY_REREAD
+                    data->early_done = false; /* ★ 2026-12-28 (手順 581) */
+#endif
+                    split54tp_tplog_stall_begin(); /* ★ 2026-12-28 (手順 581) 止まる直前の受け渡しを取っておく */
 #if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_RESCUE)
                     /* ★ 2026-11-30 (手順 323) 止まる直前の値 P も渡す */
                     split54tp_lpps_stall_begin(data->stall_start_ms, data->last_mag);
 #endif
                 }
+
+#if LPPS_EARLY_REREAD
+                /* ★ 2026-12-28 (手順 581、変えた所 21) 動きを知らせている途中で合図が途切れたら、早めに 1 回だけ読んで起こす。
+                 *   読む直前にもう一度 MOTION を見る (Low になっていれば合図が来た = 下の列で待っているドライバが読む) */
+                if (data->in_stall && !data->early_done &&
+                    now - data->stall_start_ms >= CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS &&
+                    data->streak >= CONFIG_SPLIT54TP_LPPS_START_READS && data->last_mag != 31 &&
+                    data->last_mag != 63 && data->last_mag != 127 && !lpps_irq_is_active(dev)) {
+                    data->early_done = true;
+                    split54tp_lpps_early_reread(data->last_mag);
+                }
+#endif
 
 #if IS_ENABLED(CONFIG_SPLIT54TP_LPPS_WATCH_HIGH_REREAD)
                 /* ★ 2026-12-01 (手順 327) n なら、ここから下の読み直しをしない (止まりを数えるだけ。変えた所 13) */
@@ -1127,8 +1210,12 @@ static void lpps_motion_work_handler(struct k_work *work) {
     /* ★ 2026-12-15 (手順 488) OLED を待たせるための「最後に読んだ時刻」(上の split54tp_lpps_since_read_ms) */
     atomic_set(&hold_read_ms, (atomic_val_t)k_uptime_get_32());
     atomic_set(&hold_read_known, 1);
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    const uint32_t tplog_c0 = k_cycle_get_32(); /* ★ 2026-12-28 (手順 581、変えた所 20) */
+#endif
     ret = i2c_read_dt(&cfg->i2c, transfer_bytes, sizeof(transfer_bytes));
 #if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    const uint32_t tplog_c1 = k_cycle_get_32(); /* ★ 2026-12-28 (手順 581) */
     const uint32_t tplog_io_ms = k_uptime_get_32() - tplog_t0;
 #endif
     LOG_DBG("I2C read: data=%02X %02X %02X", transfer_bytes[0], transfer_bytes[1],
@@ -1140,7 +1227,11 @@ static void lpps_motion_work_handler(struct k_work *work) {
     if (ret < 0) {
         LOG_ERR("I2C read failed: %d", ret);
         /* ★ 2026-11-14 失敗しても、バスを閉じる 1 バイトの読み取りは行う (元は飛ばしていた) */
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+        lpps_close_read(dev, tplog_c0, tplog_c1, ret, tplog_src); /* ★ 2026-12-28 (手順 581) */
+#else
         (void)lpps_i2c_read_reg(dev, 0, transfer_bytes, 1);
+#endif
 #if LPPS_WATCH
         lpps_watch_stall_close(data, 'f'); /* ★ 2026-11-30 (手順 323) 止まりのあと最初の読み取りが失敗した */
 #endif
@@ -1155,7 +1246,11 @@ static void lpps_motion_work_handler(struct k_work *work) {
     }
 
     // close i2c bus of module
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    lpps_close_read(dev, tplog_c0, tplog_c1, 0, tplog_src); /* ★ 2026-12-28 (手順 581) */
+#else
     ret = lpps_i2c_read_reg(dev, 0, transfer_bytes, 1);
+#endif
 
     LOG_DBG("Movement: x=%4d y=%4d z=%4d", x, y, z);
 
@@ -1232,6 +1327,9 @@ static void lpps_motion_handler(const struct device *gpio_dev, struct gpio_callb
     if (atomic_get(&data->suspended)) {
         return; /* ★ 2026-12-02 (手順 337) suspend の途中。割り込みを切るだけで、読ませない */
     }
+#if IS_ENABLED(CONFIG_SPLIT54TP_TPLOG)
+    atomic_set(&data->tplog_irq_cyc, (atomic_val_t)k_cycle_get_32()); /* ★ 2026-12-28 (手順 581) */
+#endif
     LPPS_TPLOG_SRC(data, SPLIT54TP_TPLOG_SRC_IRQ); /* ★ 2026-12-13 (手順 440) */
     k_work_submit_to_queue(LPPS_WQ, &data->motion_work); /* ★ 2026-12-02 (手順 337) */
 }

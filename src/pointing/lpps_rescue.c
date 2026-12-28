@@ -516,6 +516,29 @@ static void keepalive_work_cb(struct k_work *work) {
     k_work_reschedule_for_queue(split54tp_lpps_work_q(), &keepalive_work, K_MSEC(KEEPALIVE_MS));
 }
 
+#if defined(CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS) && (CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS > 0)
+/*
+ * ★ 2026-12-28 (手順 581) 動かしている途中の止まりで、ドライバ (src/pointing/lpps.c の見回り) が早めに 1 回だけ呼ぶ。LPPS 専用の列。
+ *   読み方は 2 秒ごとの読み直しと同じ (値は捨てる)。読めたら、次の 2 秒ごとの読み直しを、ここから KEEPALIVE_MS あとにずらす
+ *   (ずらさないと、戻る見込みの所 (読んでから約 1.73 秒後、手順 577) のすぐ前にもう 1 回読んでしまう)。
+ *   読めなかったときはずらさない (今までどおり、最後の動きから 2 秒で読む)。p = 止まる直前の値
+ */
+void split54tp_lpps_early_reread(uint8_t p) {
+    struct split54tp_lpps_reread_result r;
+    const uint32_t t0 = k_uptime_get_32();
+
+    split54tp_lpps_reread(&r, false);
+
+    const uint32_t t1 = k_uptime_get_32();
+
+    if (r.read_ret == 0) {
+        atomic_set(&last_motion_ms, (atomic_val_t)t1);
+    }
+    LOG_DBG("LPPS early reread: motion %d, read %d, close %d", r.motion_before, r.read_ret, r.close_ret);
+    split54tp_tplog_early(&r, p, t1 - t0);
+}
+#endif
+
 /* 自分の側のキーを押した */
 static int lpps_rescue_listener(const zmk_event_t *eh) {
     const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);

@@ -553,19 +553,20 @@
         };
 
         /*
-         * ★ 2026-12-08 Windows の左右の Alt: ほかのキーを押さずに離すと 英数 / かな、ほかのキーと一緒なら Alt
-         *   (ユーザー指示「Mac と同じキーで進めて」。keyboard-project/docs/rev7-修正計画.md 手順 368・369)。
-         *   中身は opt_ime と同じで、送るキーも Mac と同じ LANG2 (英数) / LANG1 (かな)。
-         *   (★ 2026-12-08 手順 371 で opt_ime だけ 0.3 秒・hold-while-undecided にした。alt_ime は 0.2 秒のまま。
-         *    Windows は Alt を押して離すだけでメニューが出るので、押した瞬間に Alt を送る hold-while-undecided は使わない)Windows では IME オフ / オン
-         *   (VK_IME_OFF / VK_IME_ON、Windows 10 1903 以降) として届く。
-         *   名前を分けたのは、図と一覧で Windows を「Alt」と出すためと、あとで Windows だけ変えられるようにするため。
-         *   ATOK はそのままでは反応しない (手順 368 で試した)。ATOK のキーカスタマイズで 日本語入力 ON / OFF を
-         *   「Ime-on」「Ime-off」に割り当てると切り替わった (ユーザーが確かめた)。前は AutoHotkey が単体の Alt を 無変換 / 変換 に変えていた。
+         * ★ 2026-12-08 Windows の左右の Alt: ほかのキーを押さずに離すと日本語入力の切り替え、ほかのキーと一緒なら Alt
+         *   (keyboard-project/docs/rev7-修正計画.md 手順 368・369)。
+         * ★ 2026-12-28 送るキーを 左 = 無変換 (INT_MUHENKAN) / 右 = 変換 (INT_HENKAN) に変えた (ユーザー指示。手順 579)。
+         *   12-08 からは Mac と同じ LANG2 (英数) / LANG1 (かな) で、ATOK の 日本語入力 ON / OFF を「Ime-on」「Ime-off」に割り当てて
+         *   使っていた。それだと PC 本体の 変換・無変換 で切り替わらないので、本体のキーに合わせた。
+         *   ATOK は 日本語入力 ON = 変換 / OFF = 無変換 に戻して使う (PC ごとの設定)。Mac・iOS (opt_ime) は 英数 / かな のまま。
+         *   無変換・変換は日本語キーボードにあるキー (HID 0x8B / 0x8A → スキャンコード 0x7B / 0x79)。
+         *   https://learn.microsoft.com/en-us/windows/win32/inputdev/about-keyboard-input
+         *   0.2 秒 (opt_ime は 0.3 秒)・hold-while-undecided なし: Windows は Alt を押して離すだけでメニューが出るので、
+         *   押した瞬間に Alt を送る形は使わない (手順 371)。
+         *   名前を分けたのは、図と一覧で Windows を「Alt」と出すためと、Windows だけ変えられるようにするため。
          *   ⚠ 0.2 秒より長く押して、ほかのキーを押さずに離すと、Alt を押して離したことになる (★ 2026-12-08 retro-tap を外したので
-         *     英数 / かな は送らない。手順 370)。
+         *     無変換 / 変換 は送らない。手順 370)。
          *     Windows ではそのときメニューバーや Office の KeyTips が出ることがある (未確認)。短く押したときは Alt を送らない。
-         *   https://learn.microsoft.com/en-us/windows-hardware/design/component-guidelines/keyboard-japan-ime
          *   https://zmk.dev/docs/keymaps/behaviors/hold-tap
          */
         alt_ime: alt_ime {
@@ -783,8 +784,8 @@
         /*
          * ★ 2026-11-15 Windows (BT2)。左 Space の長押し = Win (ユーザー指定)。ほかは Base のまま。
          *   ⚠ 長押しのまま何も押さずに離すとスタートメニューが開く (上の ctl_spc の説明)。
-         * ★ 2026-12-08 外側の親指 (Alt) を Mac と同じにした: 単体で押すと 左 = 英数 / 右 = かな、ほかのキーと一緒なら Alt
-         *   (上の alt_ime、手順 369)。前は LALT / RALT のまま透過し、AutoHotkey が単体の Alt を 無変換 / 変換 に変えていた
+         * ★ 2026-12-08 外側の親指 (Alt) は、単体で押すと日本語入力の切り替え、ほかのキーと一緒なら Alt (上の alt_ime、手順 369)。
+         *   ★ 2026-12-28 単体 = 左 無変換 / 右 変換 (前は 英数 / かな。手順 579)
          */
         win_layer {
             display-name = "Win";
@@ -793,7 +794,7 @@
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // upper
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // home
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // lower
-            &alt_ime LALT LANG2    &ctl_spc LGUI SPACE    &trans    &trans    &trans    &alt_ime RALT LANG1      // thumb: 外側 = 単体で 英数 / かな、ほかのキーと一緒なら Alt。左Space の長押し = Win
+            &alt_ime LALT INT_MUHENKAN    &ctl_spc LGUI SPACE    &trans    &trans    &trans    &alt_ime RALT INT_HENKAN      // thumb: 外側 = 単体で 無変換 / 変換、ほかのキーと一緒なら Alt。左Space の長押し = Win
             &trans    &trans      // ホイールのプッシュ
             >;
         };
@@ -951,7 +952,7 @@
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &alt_ime LALT LANG2 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)。★ 2026-12-08 A の位置 = Alt (単体で押すと 英数。L1 の左 Alt。手順 369)
+&trans         &alt_ime LALT INT_MUHENKAN &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)。★ 2026-12-08 A の位置 = Alt (L1 の左 Alt。手順 369)。★ 2026-12-28 単体で押すと 無変換 (前は 英数。手順 579)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -963,7 +964,7 @@
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &alt_ime RALT LANG1 &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)。★ 2026-12-08 ; の位置 = Alt (単体で押すと かな。L2 の右 Alt。手順 369)
+&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &alt_ime RALT INT_HENKAN &kp LG(LS(S))   // Enter の位置 = PrtSc → Windows: Win+Shift+S (切り取り領域)。★ 2026-12-08 ; の位置 = Alt (L2 の右 Alt。手順 369)。★ 2026-12-28 単体で押すと 変換 (前は かな。手順 579)
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ

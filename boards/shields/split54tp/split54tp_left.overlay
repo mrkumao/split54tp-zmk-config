@@ -82,6 +82,9 @@
          *   segment-remap と com-invdir を外すと左右・上下が同時に反転する。 */
         inversion-on;
         prechargep = <0x22>;
+        /* ★ 2026-12-30 (手順 597) 初期設定は src/display/oled_init.c が送る (失敗したらやり直すため)。
+         *   ⚠ これを付けたまま oled_init.c を外すと、OLED は点かない */
+        zephyr,deferred-init;
     };
 };
 

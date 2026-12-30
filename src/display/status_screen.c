@@ -115,6 +115,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/event_manager.h>
 #include <zmk/endpoints_types.h>
 
+#include <split54tp/oled_init.h> /* ★ 2026-12-30 (手順 597) */
 #include <split54tp/status_sync.h>
 
 /* 右 (セントラル) か、左 (ペリフェラル) か */
@@ -1531,6 +1532,11 @@ static void full_redraw_cb(struct k_work *work) {
     k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(FULL_REDRAW_MS));
 }
 
+/* ★ 2026-12-30 (手順 597) 画面全体を今すぐ書き直す (OLED の初期設定を裏でやり直せたあと。src/display/oled_init.c) */
+void split54tp_status_redraw_all(void) {
+    k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_NO_WAIT);
+}
+
 static void status_refresh(const zmk_event_t *eh) {
     if (!zmk_display_is_initialized()) {
         return;
@@ -1713,6 +1719,8 @@ lv_obj_t *zmk_display_status_screen(void) {
 #if !OLED_QUIET
     k_work_reschedule_for_queue(zmk_display_work_q(), &full_redraw_work, K_MSEC(FULL_REDRAW_MS));
 #endif
+
+    split54tp_oled_init_late_start(); /* ★ 2026-12-30 (手順 597) 起動のときに初期設定ができていなければ、裏でやり直す */
 
 #if CHG_SHOWN
     /* ★ 2026-11-26 充電の状態を読み始める (USB の給電中だけ CHG_POLL_MS ごと) */

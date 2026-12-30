@@ -63,6 +63,9 @@ void split54tp_tplog_hs(const struct split54tp_tplog_hs *hs);
 void split54tp_tplog_stall_begin(void);
 /* ★ 2026-12-28 (手順 581) 止まりの途中で、早めに 1 回読んだ (src/pointing/lpps_rescue.c)。p = 止まる直前の値、io_ms = かかった時間 */
 void split54tp_tplog_early(const struct split54tp_lpps_reread_result *r, uint8_t p, uint32_t io_ms);
+/* ★ 2026-12-30 (手順 597) OLED の初期設定の結果 (src/display/oled_init.c)。tries = 試した回数、ms = 最初に試してから、
+ * err = 0 ならできた (ほかはエラー番号)、late = 起動のあとに裏でやり直した。1 回でできたときは記録 (O) を残さない */
+void split54tp_tplog_oled_init(uint32_t tries, uint32_t ms, int err, bool late);
 
 #else
 
@@ -82,5 +85,6 @@ static inline void split54tp_tplog_oled_hold_long(uint32_t waited_ms, uint32_t s
 static inline void split54tp_tplog_stall_begin(void) {}
 static inline void split54tp_tplog_early(const struct split54tp_lpps_reread_result *r, uint8_t p,
                                          uint32_t io_ms) {}
+static inline void split54tp_tplog_oled_init(uint32_t tries, uint32_t ms, int err, bool late) {}
 
 #endif

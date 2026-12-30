@@ -51,6 +51,9 @@
  *   Y ★ 2026-12-28 (手順 581) 止まりの途中で、早めに 1 回読んで起こした (CONFIG_SPLIT54TP_LPPS_EARLY_REREAD_MS)。
  *     b = 止まる直前の値、v0 = MOTION、v1 = 3 バイトの結果、v2・v3 = 値、v4 = ドライバが最後に読んでから、
  *     v5 = かかった時間 (ms)、v7 = 閉じる 1 バイトの結果。本体にも残す
+ *   O ★ 2026-12-30 (手順 597) OLED の初期設定をやり直した (src/display/oled_init.c)。1 回でできた起動では残さない。
+ *     b = 1 なら起動のあとに裏でやり直した、v0 = 試した回数、v1 = 最初に試してから (ms)、v2 = 結果 (0 = できた、ほかはエラー番号)。
+ *     本体にも残す。この起動の最後の結果は、読み出しの #OI にいつも出す
  *
  * ★ 2026-12-13 (手順 449) 右 (セントラル) にも入れた。見出しの side= は R。右は ZMK Studio の USB シリアルもあるが、
  *   記録は zephyr,console の口 (ボードの CDC ACM) を使う
@@ -267,6 +270,16 @@ static struct split54tp_tplog_hs hs_cur[2];
 static uint8_t hs_cur_n;
 static struct split54tp_tplog_hs hs_frz[2];
 static uint8_t hs_frz_n;
+
+/* ★ 2026-12-30 (手順 597) OLED の初期設定の、この起動の最後の結果。pend = 設定の読み込みの前だったので、まだ記録に入れていない */
+static struct {
+    uint32_t t;
+    uint32_t tries;
+    uint32_t ms;
+    int err;
+    bool late;
+    bool pend;
+} oi;
 
 static K_SEM_DEFINE(wake, 0, 1);
 static atomic_t save_req;
@@ -918,6 +931,38 @@ void split54tp_tplog_calib(bool written, int ret) {
     k_spin_unlock(&lock, key);
 }
 
+/* ★ 2026-12-30 (手順 597) OLED の初期設定の結果を O に残す。lock の中で呼ぶ */
+static void oled_init_locked(void) {
+    struct tplog_rec r = {0};
+
+    r.t = oi.t;
+    r.type = 'O';
+    r.b = oi.late ? 1 : 0;
+    r.v[0] = cap16(oi.tries);
+    r.v[1] = cap16(oi.ms);
+    r.v[2] = (uint16_t)oi.err;
+    push_locked(&r, true);
+    oi.pend = false;
+}
+
+void split54tp_tplog_oled_init(uint32_t tries, uint32_t ms, int err, bool late) {
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    oi.t = k_uptime_get_32();
+    oi.tries = tries;
+    oi.ms = ms;
+    oi.err = err;
+    oi.late = late;
+    if (tries > 1 || err != 0) {
+        if (loaded) {
+            oled_init_locked();
+        } else {
+            oi.pend = true; /* 起動のとき: 本体の設定を読んだあと (tplog_commit) に入れる */
+        }
+    }
+    k_spin_unlock(&lock, key);
+}
+
 /* ---------------------------------------------------------------- 保存 (NVS) */
 
 static struct tplog_rec save_buf[BLOCK_RECS]; /* save_mutex の中だけ */
@@ -1071,6 +1116,9 @@ static int tplog_commit(void) {
     r.v[1] = (uint16_t)(rr >> 16);
     r.v[2] = meta.count;
     push_locked(&r, true);
+    if (oi.pend) {
+        oled_init_locked(); /* ★ 2026-12-30 (手順 597) */
+    }
     k_spin_unlock(&lock, key);
     return 0;
 }
@@ -1202,6 +1250,16 @@ static void dump(void) {
     out_str(b);
     out_str("\n");
     out_hs(); /* ★ 2026-12-28 (手順 581) */
+    /* ★ 2026-12-30 (手順 597) OLED の初期設定 (この起動の最後の結果) */
+    key = k_spin_lock(&lock);
+    const uint32_t oi_tries = oi.tries;
+    const uint32_t oi_ms = oi.ms;
+    const int oi_err = oi.err;
+    const bool oi_late = oi.late;
+    k_spin_unlock(&lock, key);
+    snprintk(b, sizeof(b), "#OI tries=%u ms=%u err=%d late=%d\n", (unsigned int)oi_tries, (unsigned int)oi_ms, oi_err,
+             oi_late ? 1 : 0);
+    out_str(b);
 
     /* 残したもの (古い順) */
     for (uint32_t i = 0; i < m.count && out_ok; i++) {

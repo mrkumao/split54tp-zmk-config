@@ -61,6 +61,8 @@ endif()
 # ★ 2026-11-09 左にも出す。右は自分で状態を集めて左へ送り、左は受け口 (behavior_oled_sync.c) で受ける
 if (CONFIG_ZMK_DISPLAY AND CONFIG_ZMK_DISPLAY_STATUS_SCREEN_CUSTOM)
     target_sources(app PRIVATE src/display/status_screen.c)
+    # ★ 2026-12-30 OLED の初期設定を、できるまでやり直す (左右とも。.overlay の zephyr,deferred-init と組。手順 597)
+    target_sources(app PRIVATE src/display/oled_init.c)
     if (CONFIG_ZMK_SPLIT AND NOT CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
         target_sources(app PRIVATE src/behaviors/behavior_oled_sync.c)
     endif()

@@ -387,6 +387,25 @@ config SPLIT54TP_TPLOG_STACK
     default 2048
     depends on SPLIT54TP_TPLOG
 
+# ★ 2026-12-31 (keyboard-project/docs/rev7-修正計画.md 手順 607〜609) 止まった場所の見張り (src/stuck_watch.c)。右 (セントラル) だけ。
+#   キーの処理・Bluetooth で PC へ送る・TP の読み取りなどの列が STUCK_WATCH_MS 進まなければ、どれかを TP の記録 (Q) に残し、すぐ保存する。
+#   12/30 22:47 に右のキーと TP が一緒に止まったが、今までの記録ではどこが止まったのかが分からなかった。止まりを直すものではない。
+config SPLIT54TP_STUCK_WATCH
+    bool "Record which work queue stopped (central half only)"
+    default n
+    depends on SPLIT54TP_TPLOG && ZMK_SPLIT_ROLE_CENTRAL && ZMK_BLE && ZMK_DISPLAY && ZMK_POINTING && ZMK_LOW_PRIORITY_WORK_QUEUE
+
+config SPLIT54TP_STUCK_WATCH_MS
+    int "Stuck watch: a queue that does not run for this long is recorded (ms)"
+    default 5000
+    range 2000 60000
+    depends on SPLIT54TP_STUCK_WATCH
+
+config SPLIT54TP_STUCK_WATCH_STACK
+    int "Stuck watch: thread stack size"
+    default 2048
+    depends on SPLIT54TP_STUCK_WATCH
+
 # ★ 2026-12-18 (keyboard-project/docs/rev7-修正計画.md 手順 536) OLED に書くのをこの ms 以上待たせたら、その記録 (D) を
 #   本体の設定の領域 (フラッシュ) にも残す。待たせている途中でこの長さを超えたときにも 1 件残す (待ちが終わらないまま
 #   電源を切っても分かるように)。0 = 残さない (手順 497 と同じく RAM だけ)。

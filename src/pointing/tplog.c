@@ -54,6 +54,14 @@
  *   O ★ 2026-12-30 (手順 597) OLED の初期設定をやり直した (src/display/oled_init.c)。1 回でできた起動では残さない。
  *     b = 1 なら起動のあとに裏でやり直した、v0 = 試した回数、v1 = 最初に試してから (ms)、v2 = 結果 (0 = できた、ほかはエラー番号)。
  *     本体にも残す。この起動の最後の結果は、読み出しの #OI にいつも出す
+ *   Q ★ 2026-12-31 (手順 609) 止まった場所の見張り (src/stuck_watch.c。右だけ)。キーの処理・PC への送信・TP の読み取りなどの列が
+ *     5 秒進まなかった / 動き出した / PC への送信が失敗し続けた / TP 復旧を押したときの様子。中身は stuck_watch.c の頭。
+ *     本体にも残し、すぐ保存する (電源を切っても残る)。今の様子は、読み出しの #QW・#QN・#QA に出す
+ *   P ★ 2026-12-31 (手順 609) 2 秒ごとの読み取り (3 バイト) が KA_RUN_KEEP 回 (約 30 秒) 続けて失敗した (b = 0) /
+ *     そのあと読めた (b = 1)。v0 = 続けて失敗した回数、v1 = 3 バイトの結果、v2 = MOTION、v3 = 閉じる 1 バイトの結果、
+ *     v4 = ドライバが最後に読んでから、v5 = この起動の 2 秒ごとの読み取りの回数。本体にも残し、すぐ保存する。
+ *     この起動の最長と今の回数は、読み出しの #KR に出す。深い眠りの Z にも残す
+ *     (Z の v7 = 1 なら、v1 = 最長、v2 = 2 秒ごとの読み取りの回数、v3 = そのうち 3 バイトの失敗)
  *
  * ★ 2026-12-13 (手順 449) 右 (セントラル) にも入れた。見出しの side= は R。右は ZMK Studio の USB シリアルもあるが、
  *   記録は zephyr,console の口 (ボードの CDC ACM) を使う
@@ -109,6 +117,7 @@
 
 #include <split54tp/lpps_raw.h> /* ★ 2026-12-18 (手順 536) split54tp_lpps_since_active_ms */
 #include <split54tp/lpps_rescue.h>
+#include <split54tp/stuck_watch.h> /* ★ 2026-12-31 (手順 609) */
 #include <split54tp/tplog.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
@@ -133,6 +142,7 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 #define KEYS_PER_SESSION 8
 #define HS_KEEP_MS 1000    /* ★ 2026-12-28 (手順 581) 止まりがこれ以上なら、直前の受け渡し (H) を本体にも残す */
 #define HS_VER 1
+#define KA_RUN_KEEP 15     /* ★ 2026-12-31 (手順 609) 2 秒ごとの読み取りがこの回数続けて失敗したら P を残す (約 30 秒) */
 #define NONE16 0xFFFF      /* 「ない」または 65.535 秒以上 */
 /* ★ 2026-12-13 (手順 449) 2 秒ごとの読み取りの間隔 (見出しの kams=)。読み直しの部品 (SPLIT54TP_LPPS_RESCUE) が無いときは 0 */
 #if defined(CONFIG_SPLIT54TP_LPPS_KEEPALIVE_MS)
@@ -253,6 +263,9 @@ static uint32_t ka_high;
 static uint32_t ka_f3;
 static uint32_t ka_f1;
 static uint32_t ka_push;
+/* ★ 2026-12-31 (手順 605・609) 3 バイトの読み取りが続けて失敗した回数: 今 / この起動の最長 (保存しない。見出しの #KR と Z に出す) */
+static uint32_t ka_run;
+static uint32_t ka_run_max;
 /* ★ 2026-12-16 (手順 497) 止まりの記録 (T) に足すものと、本体に残さないものの数 (この起動の分。保存しない。見出しの od=・ts=) */
 static uint32_t disp_hist[DISP_HIST]; /* OLED に書いた時刻 (輪。disp_hist_head が次に入れる所) */
 static uint8_t disp_hist_n;
@@ -769,6 +782,22 @@ void split54tp_tplog_fix(const struct split54tp_lpps_reread_result *rr) {
     request_save();
 }
 
+/* ★ 2026-12-31 (手順 609) 2 秒ごとの読み取りが続けて失敗した / そのあと読めた。lock の中で呼ぶ */
+static void ka_run_locked(const struct split54tp_lpps_reread_result *rr, uint32_t now, uint32_t run, bool ended) {
+    struct tplog_rec r = {0};
+
+    r.t = now;
+    r.type = 'P';
+    r.b = ended ? 1 : 0;
+    r.v[0] = cap16(run);
+    r.v[1] = (uint16_t)rr->read_ret;
+    r.v[2] = (uint16_t)(int16_t)rr->motion_before;
+    r.v[3] = (uint16_t)rr->close_ret;
+    r.v[4] = since16(read_known, last_read_ms, now);
+    r.v[5] = cap16(ka_n);
+    push_locked(&r, true);
+}
+
 /* ★ 2026-12-13 (手順 449、試し C) 置いている間の 2 秒ごとの読み取り (LPPS 専用の列から呼ぶ) */
 void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     const uint32_t now = k_uptime_get_32();
@@ -777,6 +806,7 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     bool push = false;
     bool note = false;   /* RAM に入れる */
     bool keepit = false; /* 本体にも残す (★ 2026-12-16 手順 497 で、RAM に入れるのと分けた) */
+    bool save = false;   /* ★ 2026-12-31 (手順 609) すぐ保存する */
     k_spinlock_key_t key = k_spin_lock(&lock);
 
     ka_n++;
@@ -784,6 +814,19 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
     last_ka_ms = now;
     if (rr->read_ret < 0) {
         ka_f3++;
+        /* ★ 2026-12-31 (手順 605・609) 続けて失敗した回数 */
+        ka_run++;
+        ka_run_max = MAX(ka_run_max, ka_run);
+        if (ka_run == KA_RUN_KEEP) {
+            ka_run_locked(rr, now, ka_run, false);
+            save = true;
+        }
+    } else {
+        if (ka_run >= KA_RUN_KEEP) {
+            ka_run_locked(rr, now, ka_run, true);
+            save = true;
+        }
+        ka_run = 0;
     }
     if (rr->close_ret < 0) {
         ka_f1++;
@@ -825,6 +868,9 @@ void split54tp_tplog_keepalive(const struct split54tp_lpps_reread_result *rr) {
         push_locked(&r, keepit);
     }
     k_spin_unlock(&lock, key);
+    if (save) {
+        request_save();
+    }
 }
 
 /* ★ 2026-12-28 (手順 581) 動かしている途中の止まりで、早めに 1 回読んだ (src/pointing/lpps_rescue.c。LPPS 専用の列) */
@@ -1022,6 +1068,23 @@ static void save_now(void) {
         }
     }
     k_mutex_unlock(&save_mutex);
+}
+
+/* ★ 2026-12-31 (手順 609) 止まった場所の見張り (src/stuck_watch.c のスレッドから呼ぶ) */
+void split54tp_tplog_save_now(void) { save_now(); }
+
+void split54tp_tplog_stuck(uint8_t b, const uint16_t v[8], bool keepit) {
+    struct tplog_rec r = {0};
+
+    r.t = k_uptime_get_32();
+    r.type = 'Q';
+    r.b = b;
+    memcpy(r.v, v, sizeof(r.v));
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+
+    push_locked(&r, keepit);
+    k_spin_unlock(&lock, key);
 }
 
 static int tplog_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
@@ -1260,6 +1323,21 @@ static void dump(void) {
     snprintk(b, sizeof(b), "#OI tries=%u ms=%u err=%d late=%d\n", (unsigned int)oi_tries, (unsigned int)oi_ms, oi_err,
              oi_late ? 1 : 0);
     out_str(b);
+    /* ★ 2026-12-31 (手順 605・609) 続けて失敗した回数、止まった場所の見張り (右だけ)、最後のキー・TP の読み取りからの時間 (ms。-1 = まだ) */
+    key = k_spin_lock(&lock);
+    const uint32_t kr_max = ka_run_max;
+    const uint32_t kr_now = ka_run;
+    const uint32_t up = k_uptime_get_32();
+    const int key_ago = key_known ? (int)(up - last_key_ms) : -1;
+    const int read_ago = read_known ? (int)(up - last_read_ms) : -1;
+    k_spin_unlock(&lock, key);
+    snprintk(b, sizeof(b), "#KR max=%u cur=%u\n#QA key_ago=%d read_ago=%d\n", (unsigned int)kr_max,
+             (unsigned int)kr_now, key_ago, read_ago);
+    out_str(b);
+    for (int i = 0; split54tp_stuck_text(i, b, sizeof(b)) > 0; i++) {
+        out_str(b);
+        out_str("\n");
+    }
 
     /* 残したもの (古い順) */
     for (uint32_t i = 0; i < m.count && out_ok; i++) {
@@ -1402,6 +1480,11 @@ static int tplog_listener(const zmk_event_t *eh) {
             r.t = now;
             r.type = 'Z';
             r.v[0] = since16(read_known, last_read_ms, now);
+            /* ★ 2026-12-31 (手順 605・609) この起動で、2 秒ごとの読み取りが続けて失敗した最長 */
+            r.v[1] = cap16(ka_run_max);
+            r.v[2] = cap16(ka_n);
+            r.v[3] = cap16(ka_f3);
+            r.v[7] = 1;
             push_locked(&r, true);
             k_spin_unlock(&lock, key);
             save_now();

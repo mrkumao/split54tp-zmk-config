@@ -32,6 +32,13 @@ target_sources_ifdef(CONFIG_SPLIT54TP_TP_KEYS_UPSTREAM app PRIVATE
 target_sources_ifdef(CONFIG_SPLIT54TP_LPPS_RESCUE app PRIVATE src/pointing/lpps_rescue.c)
 # ★ 2026-12-13 TP の記録。本体に記録して、USB で Mac から読み出す (keyboard-project/docs/rev7-修正計画.md 手順 440)
 target_sources_ifdef(CONFIG_SPLIT54TP_TPLOG app PRIVATE src/pointing/tplog.c)
+# ★ 2026-12-31 止まった場所の見張り (右だけ。keyboard-project/docs/rev7-修正計画.md 手順 609)
+#   --wrap: ZMK の app/src/hog.c などが呼ぶ bt_gatt_notify_cb を、stuck_watch.c の __wrap_bt_gatt_notify_cb に向ける (時間と結果を数えて、
+#   そのまま元の関数を呼ぶ)。書き方は Zephyr 4.1 の tests/bsim/bluetooth/host/iso/frag/CMakeLists.txt と同じ
+if (CONFIG_SPLIT54TP_STUCK_WATCH)
+    target_sources(app PRIVATE src/stuck_watch.c)
+    target_link_options(app PUBLIC -Wl,--wrap=bt_gatt_notify_cb)
+endif()
 
 # 自作の宣言 (include/split54tp/)。★ 2026-11-09 左の画面でも使うので左右とも
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)

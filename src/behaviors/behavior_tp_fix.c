@@ -31,6 +31,7 @@
 #include <zmk/behavior.h>
 #include <split54tp/lpps_rescue.h>
 #include <split54tp/lpps_wq.h> /* ★ 2026-12-02 (手順 337) */
+#include <split54tp/stuck_watch.h> /* ★ 2026-12-31 (手順 609) */
 #include <split54tp/tp_fix.h>
 #include <split54tp/tplog.h> /* ★ 2026-12-13 (手順 440) TP の記録 (n なら何もしない) */
 
@@ -102,6 +103,8 @@ K_WORK_DEFINE(tp_fix_work, tp_fix_work_cb);
 static int on_tp_fix_pressed(struct zmk_behavior_binding *binding,
                              struct zmk_behavior_binding_event event) {
     k_work_submit_to_queue(split54tp_lpps_work_q(), &tp_fix_work); /* ★ 2026-12-02 (手順 337) */
+    /* ★ 2026-12-31 (手順 609) 列・PC への送信・接続先の様子も残す (右だけ。TP の読み取りの列が止まっていても残るように、ここから呼ぶ) */
+    split54tp_stuck_snapshot();
     return ZMK_BEHAVIOR_OPAQUE;
 }
 

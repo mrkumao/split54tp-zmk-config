@@ -66,6 +66,10 @@ void split54tp_tplog_early(const struct split54tp_lpps_reread_result *r, uint8_t
 /* ★ 2026-12-30 (手順 597) OLED の初期設定の結果 (src/display/oled_init.c)。tries = 試した回数、ms = 最初に試してから、
  * err = 0 ならできた (ほかはエラー番号)、late = 起動のあとに裏でやり直した。1 回でできたときは記録 (O) を残さない */
 void split54tp_tplog_oled_init(uint32_t tries, uint32_t ms, int err, bool late);
+/* ★ 2026-12-31 (手順 609) 止まった場所の見張り (src/stuck_watch.c)。Q を 1 件入れる (keep = 本体にも残す)。b と v の中身は stuck_watch.c の頭 */
+void split54tp_tplog_stuck(uint8_t b, const uint16_t v[8], bool keep);
+/* ★ 2026-12-31 (手順 609) 残した記録を、呼んだスレッドで今すぐ保存する (変わっていなければ書かない。割り込みからは呼ばない) */
+void split54tp_tplog_save_now(void);
 
 #else
 
@@ -86,5 +90,7 @@ static inline void split54tp_tplog_stall_begin(void) {}
 static inline void split54tp_tplog_early(const struct split54tp_lpps_reread_result *r, uint8_t p,
                                          uint32_t io_ms) {}
 static inline void split54tp_tplog_oled_init(uint32_t tries, uint32_t ms, int err, bool late) {}
+static inline void split54tp_tplog_stuck(uint8_t b, const uint16_t v[8], bool keep) {}
+static inline void split54tp_tplog_save_now(void) {}
 
 #endif

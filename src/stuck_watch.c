@@ -70,6 +70,7 @@ static struct probe {
     struct k_work_q *q;
     uint32_t t_in;    /* 入れた時刻 */
     uint32_t max_ms;  /* 実行されるまでの最長 (この起動の分) */
+    uint32_t t_max;   /* ★ 2026-12-31 (手順 615) その最長が終わった時刻 */
     uint32_t beg_ms;  /* 気づいたときまでに止まっていた長さ */
     uint32_t dur_ms;  /* 止まっていた長さ (動き出したとき) */
     uint16_t stuck_n; /* 止まった回数 (この起動の分) */
@@ -113,7 +114,10 @@ static void probe_done(struct k_work *work) {
     const uint32_t d = now - p->t_in;
 
     p->busy = false;
-    p->max_ms = MAX(p->max_ms, d);
+    if (d > p->max_ms) {
+        p->max_ms = d;
+        p->t_max = now;
+    }
     if (p->stuck) {
         p->stuck = false;
         p->dur_ms = d;
@@ -348,7 +352,8 @@ int split54tp_stuck_text(int line, char *b, size_t n) {
     static const char *const names[SPLIT54TP_STUCK_N] = {"sys", "hog", "lpps", "disp", "low"};
 
     if (line == 0) {
-        /* 列ごとに: 実行されるまでの最長 (ms)、止まった回数、入れられなかったエラー、今待っている時間 (ms) */
+        /* 列ごとに: 実行されるまでの最長 (ms)、止まった回数、入れられなかったエラー、今待っている時間 (ms)、
+         * ★ 2026-12-31 (手順 615) その最長が何 ms 前だったか */
         int len = snprintk(b, n, "#QW limit=%d", LIMIT_MS);
 
         for (int i = 0; i < SPLIT54TP_STUCK_N && len > 0 && len < (int)n; i++) {
@@ -356,11 +361,13 @@ int split54tp_stuck_text(int line, char *b, size_t n) {
             const uint32_t max_ms = pr[i].max_ms;
             const unsigned int stuck_n = pr[i].stuck_n;
             const int err = pr[i].err;
-            const uint32_t wait = pr[i].busy ? k_uptime_get_32() - pr[i].t_in : 0;
+            const uint32_t now = k_uptime_get_32();
+            const uint32_t wait = pr[i].busy ? now - pr[i].t_in : 0;
+            const uint32_t max_ago = now - pr[i].t_max;
 
             k_spin_unlock(&lock, key);
-            len += snprintk(b + len, n - len, " %s=%u,%u,%d,%u", names[i], (unsigned int)max_ms, stuck_n, err,
-                            (unsigned int)wait);
+            len += snprintk(b + len, n - len, " %s=%u,%u,%d,%u,%u", names[i], (unsigned int)max_ms, stuck_n, err,
+                            (unsigned int)wait, (unsigned int)max_ago);
         }
         return len;
     }

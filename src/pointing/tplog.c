@@ -63,6 +63,10 @@
  *     この起動の最長と今の回数は、読み出しの #KR に出す。深い眠りの Z にも残す
  *     (Z の v7 = 1 なら、v1 = 最長、v2 = 2 秒ごとの読み取りの回数、v3 = そのうち 3 バイトの失敗)
  *
+ * ★ 2026-12-31 (手順 615) 大事な記録 (Q・P・B・Z・C・W・F・O) は、本体に残す場所を分けた (imp、IMP_N 件)。
+ *   ドリフトの間は止まりの記録 (T など) が続き、KEEP_N 件が約 1.5 分で一巡して、Q・P まで押し出された (手順 612・614)。
+ *   読み出しでは、どちらも N の行で出す (形は前と同じ)。前の版が KEEP_N の方に残した分も、そのまま読める
+ *
  * ★ 2026-12-13 (手順 449) 右 (セントラル) にも入れた。見出しの side= は R。右は ZMK Studio の USB シリアルもあるが、
  *   記録は zephyr,console の口 (ボードの CDC ACM) を使う
  *
@@ -131,6 +135,9 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 #define KEEP_N 160
 #define BLOCK_RECS 16
 #define KEEP_BLOCKS (KEEP_N / BLOCK_RECS)
+#define IMP_VER 1
+#define IMP_N 64           /* ★ 2026-12-31 (手順 615) 大事な記録の置き場 */
+#define IMP_BLOCKS (IMP_N / BLOCK_RECS)
 #define SPLIT_MS 1000      /* 動いている途中でも、これより長く読み取りがなく、次が押している値なら別の動きにする */
 #define SLOW_READ_MS 20    /* 読み取り (3 バイト) にこれ以上かかったら L */
 #define NOTE_DELAY_MS 100  /* 知らせ始めるまでがこれ以上なら残す */
@@ -160,6 +167,8 @@ BUILD_ASSERT(DT_NODE_HAS_COMPAT(TPLOG_UART_NODE, zephyr_cdc_acm_uart),
 
 BUILD_ASSERT(KEEP_N % BLOCK_RECS == 0, "KEEP_N must be a multiple of BLOCK_RECS");
 BUILD_ASSERT(KEEP_BLOCKS <= 32, "dirty_blocks is 32 bits");
+BUILD_ASSERT(IMP_N % BLOCK_RECS == 0, "IMP_N must be a multiple of BLOCK_RECS");
+BUILD_ASSERT(IMP_BLOCKS <= 32, "imp_dirty is 32 bits");
 
 struct tplog_rec {
     uint32_t t;    /* 起動からの ms */
@@ -181,6 +190,14 @@ struct tplog_meta {
     uint32_t sessions;
     uint32_t hist_first[16];
     uint32_t hist_delay[8];
+};
+
+/* ★ 2026-12-31 (手順 615) 大事な記録の置き場の位置と数 */
+struct tplog_imp_meta {
+    uint16_t ver;
+    uint16_t head;
+    uint16_t count;
+    uint16_t rsv;
 };
 
 /* ★ 2026-12-28 (手順 581) ふだんの読み取りの受け渡しの数 (左右それぞれ、本体に保存する。meta と一緒に書く) */
@@ -211,6 +228,11 @@ static struct tplog_rec keep[KEEP_N];
 static struct tplog_meta meta;
 static uint32_t dirty_blocks;
 static bool meta_dirty;
+/* ★ 2026-12-31 (手順 615) 大事な記録。どれも lock の中 */
+static struct tplog_rec imp[IMP_N];
+static struct tplog_imp_meta imp_meta;
+static uint32_t imp_dirty;
+static bool imp_meta_dirty;
 static bool loaded;
 static uint16_t cur_boot;
 
@@ -350,6 +372,33 @@ static void keep_locked(const struct tplog_rec *r) {
     meta_dirty = true;
 }
 
+/* ★ 2026-12-31 (手順 615) 止まりの記録 (T など) に押し出されない所に残す種類 */
+static bool is_imp(uint8_t type) {
+    switch (type) {
+    case 'Q': /* 止まった場所 */
+    case 'P': /* 2 秒ごとの読み取りが続けて失敗した */
+    case 'B': /* 起動 */
+    case 'Z': /* 深い眠り */
+    case 'C': /* TP 校正 */
+    case 'W':
+    case 'F': /* TP 復旧 (前後の記録は KEEP_N の方) */
+    case 'O': /* OLED の初期設定 */
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void imp_locked(const struct tplog_rec *r) {
+    imp[imp_meta.head] = *r;
+    imp_dirty |= BIT(imp_meta.head / BLOCK_RECS);
+    imp_meta.head = (imp_meta.head + 1) % IMP_N;
+    if (imp_meta.count < IMP_N) {
+        imp_meta.count++;
+    }
+    imp_meta_dirty = true;
+}
+
 /* RAM に入れ、残すものは残す方にも入れる。入れた番号 (ram_total の値) を返す */
 static uint32_t push_locked(struct tplog_rec *r, bool keepit) {
     const uint32_t n = ram_total;
@@ -360,7 +409,11 @@ static uint32_t push_locked(struct tplog_rec *r, bool keepit) {
     ram_kept[i] = 0;
     ram_total++;
     if (keepit && loaded) {
-        keep_locked(r);
+        if (is_imp(r->type)) { /* ★ 2026-12-31 (手順 615) */
+            imp_locked(r);
+        } else {
+            keep_locked(r);
+        }
         ram_kept[i] = 1;
     }
     return n;
@@ -975,6 +1028,7 @@ void split54tp_tplog_calib(bool written, int ret) {
 
     push_locked(&r, true);
     k_spin_unlock(&lock, key);
+    request_save(); /* ★ 2026-12-31 (手順 614・615) 校正のあとすぐ電源を切っても残るように */
 }
 
 /* ★ 2026-12-30 (手順 597) OLED の初期設定の結果を O に残す。lock の中で呼ぶ */
@@ -1015,10 +1069,59 @@ static struct tplog_rec save_buf[BLOCK_RECS]; /* save_mutex の中だけ */
 static struct tplog_meta save_meta;
 static struct tplog_hs_stat save_hs; /* ★ 2026-12-28 (手順 581) save_mutex の中だけ */
 
+/* ★ 2026-12-31 (手順 615) 大事な記録を保存する。save_mutex の中で呼ぶ */
+static void save_imp(void) {
+    struct tplog_imp_meta im = {0};
+    char name[16];
+
+    for (int i = 0; i < IMP_BLOCKS; i++) {
+        k_spinlock_key_t key = k_spin_lock(&lock);
+        const bool d = loaded && (imp_dirty & BIT(i));
+
+        if (d) {
+            imp_dirty &= ~BIT(i);
+            memcpy(save_buf, &imp[i * BLOCK_RECS], BLOCK_BYTES);
+        }
+        k_spin_unlock(&lock, key);
+        if (!d) {
+            continue;
+        }
+        snprintk(name, sizeof(name), "tplog/i%d", i);
+        const int rc = settings_save_one(name, save_buf, BLOCK_BYTES);
+
+        if (rc < 0) {
+            LOG_WRN("TP log: save %s failed: %d", name, rc);
+            key = k_spin_lock(&lock);
+            imp_dirty |= BIT(i);
+            k_spin_unlock(&lock, key);
+        }
+    }
+
+    k_spinlock_key_t key = k_spin_lock(&lock);
+    const bool d = loaded && imp_meta_dirty;
+
+    if (d) {
+        imp_meta_dirty = false;
+        im = imp_meta;
+    }
+    k_spin_unlock(&lock, key);
+    if (d) {
+        const int rc = settings_save_one("tplog/n", &im, sizeof(im));
+
+        if (rc < 0) {
+            LOG_WRN("TP log: save imp meta failed: %d", rc);
+            key = k_spin_lock(&lock);
+            imp_meta_dirty = true;
+            k_spin_unlock(&lock, key);
+        }
+    }
+}
+
 static void save_now(void) {
     char name[16];
 
     k_mutex_lock(&save_mutex, K_FOREVER);
+    save_imp(); /* ★ 2026-12-31 (手順 615) 先に書く (このあとすぐ電源が切れても残るように) */
     for (int i = 0; i < KEEP_BLOCKS; i++) {
         k_spinlock_key_t key = k_spin_lock(&lock);
         const bool d = loaded && (dirty_blocks & BIT(i));
@@ -1128,6 +1231,38 @@ static int tplog_set(const char *name, size_t len, settings_read_cb read_cb, voi
         }
         return 0;
     }
+    if (settings_name_steq(name, "n", &next) && !next) { /* ★ 2026-12-31 (手順 615) 大事な記録の位置と数 */
+        struct tplog_imp_meta im;
+
+        if (len != sizeof(im)) {
+            return 0; /* 形が違う → 使わない */
+        }
+        const int rc = read_cb(cb_arg, &im, sizeof(im));
+
+        if (rc < 0) {
+            return rc;
+        }
+        if (im.ver == IMP_VER && im.head < IMP_N && im.count <= IMP_N) {
+            k_spinlock_key_t key = k_spin_lock(&lock);
+
+            imp_meta = im;
+            k_spin_unlock(&lock, key);
+        }
+        return 0;
+    }
+    for (int i = 0; i < IMP_BLOCKS; i++) { /* ★ 2026-12-31 (手順 615) */
+        char k[8];
+
+        snprintk(k, sizeof(k), "i%d", i);
+        if (settings_name_steq(name, k, &next) && !next) {
+            if (len != BLOCK_BYTES) {
+                return 0;
+            }
+            const int rc = read_cb(cb_arg, &imp[i * BLOCK_RECS], BLOCK_BYTES);
+
+            return rc < 0 ? rc : 0;
+        }
+    }
     for (int i = 0; i < KEEP_BLOCKS; i++) {
         char k[8];
 
@@ -1159,6 +1294,10 @@ static int tplog_commit(void) {
         memset(&meta, 0, sizeof(meta));
         meta.ver = TPLOG_VER;
     }
+    if (imp_meta.ver != IMP_VER) { /* ★ 2026-12-31 (手順 615) 前の版から変えた初めての起動 */
+        memset(&imp_meta, 0, sizeof(imp_meta));
+        imp_meta.ver = IMP_VER;
+    }
     hs_stat.ver = HS_VER; /* ★ 2026-12-28 (手順 581) */
     meta.boot++;
     cur_boot = meta.boot;
@@ -1177,7 +1316,7 @@ static int tplog_commit(void) {
     r.type = 'B';
     r.v[0] = (uint16_t)(rr & 0xFFFF);
     r.v[1] = (uint16_t)(rr >> 16);
-    r.v[2] = meta.count;
+    r.v[2] = meta.count + imp_meta.count;
     push_locked(&r, true);
     if (oi.pend) {
         oled_init_locked(); /* ★ 2026-12-30 (手順 597) */
@@ -1257,6 +1396,7 @@ static void out_hs(void) {
 static void dump(void) {
     char b[256];
     struct tplog_meta m;
+    struct tplog_imp_meta im; /* ★ 2026-12-31 (手順 615) */
     uint32_t rt;
     bool son;
     uint16_t boot;
@@ -1269,6 +1409,7 @@ static void dump(void) {
     od[1] = oled_forced_n;
     ts = stall_skip_n;
     m = meta;
+    im = imp_meta;
     rt = ram_total;
     son = s.on;
     boot = cur_boot;
@@ -1331,14 +1472,25 @@ static void dump(void) {
     const int key_ago = key_known ? (int)(up - last_key_ms) : -1;
     const int read_ago = read_known ? (int)(up - last_read_ms) : -1;
     k_spin_unlock(&lock, key);
-    snprintk(b, sizeof(b), "#KR max=%u cur=%u\n#QA key_ago=%d read_ago=%d\n", (unsigned int)kr_max,
-             (unsigned int)kr_now, key_ago, read_ago);
+    /* ★ 2026-12-31 (手順 615) imp= 大事な記録の数、impn= その置き場の大きさ */
+    snprintk(b, sizeof(b), "#KR max=%u cur=%u imp=%u impn=%d\n#QA key_ago=%d read_ago=%d\n", (unsigned int)kr_max,
+             (unsigned int)kr_now, (unsigned int)im.count, IMP_N, key_ago, read_ago);
     out_str(b);
     for (int i = 0; split54tp_stuck_text(i, b, sizeof(b)) > 0; i++) {
         out_str(b);
         out_str("\n");
     }
 
+    /* ★ 2026-12-31 (手順 615) 大事な記録 (古い順)。読み出しの側で、下のものと時刻の順に並べ直す */
+    for (uint32_t i = 0; i < im.count && out_ok; i++) {
+        const uint32_t idx = (im.head + IMP_N - im.count + i) % IMP_N;
+        struct tplog_rec r;
+
+        key = k_spin_lock(&lock);
+        r = imp[idx];
+        k_spin_unlock(&lock, key);
+        out_rec('N', &r, 0);
+    }
     /* 残したもの (古い順) */
     for (uint32_t i = 0; i < m.count && out_ok; i++) {
         const uint32_t idx = (m.head + KEEP_N - m.count + i) % KEEP_N;
@@ -1379,6 +1531,9 @@ static void clear_all(void) {
     memset(&hs_stat, 0, sizeof(hs_stat)); /* ★ 2026-12-28 (手順 581) */
     hs_stat.ver = HS_VER;
     meta_dirty = true;
+    imp_meta.head = 0; /* ★ 2026-12-31 (手順 615) */
+    imp_meta.count = 0;
+    imp_meta_dirty = true;
     memset(ram_kept, 0, sizeof(ram_kept));
     k_spin_unlock(&lock, key);
     save_now();

@@ -243,7 +243,7 @@ static const struct device *const tp_dev_w = DEVICE_DT_GET(DT_NODELABEL(enc_scro
  *   並びはキーマップの os_layers の profile-layers (MAC WIN IOS ANDROID LINUX) = src/os_layers.c の OS の番号と同じにする */
 /* ★ 2026-11-15 BT5 を使い、iPad → iOS、予備 → Android、BT5 = Linux。"Android" は大きい文字で幅が足りない見込み (字の幅からの見積もりで約 95 ドット。
  *   右のレイヤー名と重なる。実機では未確認) ので "Andr" */
-static const char *const OS_SHORT_NAMES[] = {"Mac", "Win", "iOS", "Andr", "Linux"};
+static const char *const OS_SHORT_NAMES[] = {"Mac", "Win", "iOS", "Pxmx", "Linux"};   /* ★ 2027-01-01 Andr → Pxmx (Proxmox 用) */
 
 #if STATUS_CENTRAL && IS_ENABLED(CONFIG_SPLIT54TP_OS_LAYERS)
 #include <split54tp/os_layers.h>

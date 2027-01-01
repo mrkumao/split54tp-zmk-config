@@ -166,7 +166,7 @@
 #define WIN      1   // Windows : 左 Space の長押し → Win (2026-11-15)。ほかは Base のまま
 #define MAC      2   // Mac     : 左 CTRL の位置 → CMD、左 Space の長押し → CTRL
 #define IOS      3   // iOS     : Mac と同じ配列 (2026-11-15 iPad から改名)
-#define ANDROID  4   // Android : 今は差分なし (Base のまま)
+#define ANDROID  4   // Pxmx    : Proxmox 用 (2027-01-01 Android の枠を使う。名前 ANDROID / AND_L1〜3 はそのまま)
 #define LINUX    5   // Linux   : 今は差分なし (Base のまま)
 #define LOWER    6   // L1
 #define RAISE    7   // L2
@@ -831,15 +831,17 @@
             sensor-bindings = <&enc_scroll &enc_scroll>;
         };
 
-        /* ★ 2026-11-15 Android (BT4)。今は差分なし (Base のまま)。変えたいキーだけをここに書く */
+        /* ★ 2027-01-01 Android の枠を Proxmox 用 (Pxmx。Mac の Windows App = RDP で使う Proxmox 上の Windows) に使う (ユーザー指定)。中身は Windows と同じで、日本語入力の切り替えだけ違う。
+         *   無変換 / 変換 は Mac の Windows App 経由では Windows に届かない (実機で確認)。代わりに Ctrl+Shift+F10 (OFF) / Ctrl+Shift+F9 (ON) を送る。
+         *   ATOK の 日本語入力 ON / OFF に、この 2 つを追加して使う。 */
         android_layer {
-            display-name = "Android";
+            display-name = "Pxmx";
             bindings = <
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // num
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // upper
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // home
             &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans    &trans      // lower
-            &trans    &trans    &trans    &trans    &trans    &trans      // thumb
+            &alt_ime LALT LC(LS(F10))    &ctl_spc LGUI SPACE    &trans    &trans    &trans    &alt_ime RALT LC(LS(F9))      // thumb: 外側 = 単体で 日本語入力 OFF / ON、ほかのキーと一緒なら Alt。左Space の長押し = Win
             &trans    &trans      // ホイールのプッシュ
             >;
         };
@@ -943,7 +945,7 @@
          * ★ 2026-11-15 OS ごとの L1 / L2 / L3 (差分。条件付きレイヤー: その OS と L1〜L3 の両方が有効な間だけ重なる)。
          *   ユーザー指定: 「各プロファイルに Base / L1 / L2 / L3、設定レイヤーは共通」→ 形は「共通 + OS ごとの差分」(ユーザーが選択)。
          *   違うキーだけを書く。今は PrtSc (L1〜L3 の Enter の位置) だけ (ユーザー指定「範囲を選んで撮る」):
-         *     Mac = Cmd+Shift+5 / Windows = Win+Shift+S / iOS = Cmd+Shift+4 / Android・Linux = PrtSc (共通の &kp PSCRN)
+         *     Mac = Cmd+Shift+5 / Windows・Pxmx (2027-01-01 から) = Win+Shift+S / iOS = Cmd+Shift+4 / Linux = PrtSc (共通の &kp PSCRN)
          *     https://support.apple.com/en-us/102646 (Mac) / https://support.microsoft.com/help/13776 (Windows)
          *   OLED のレイヤー名は 7 文字まで (左へ送る形の都合、include/split54tp/status_sync.h)。
          */
@@ -1056,11 +1058,11 @@
         };
 
         and_l1_layer {
-            display-name = "Andr L1";
+            display-name = "Pxmx L1";
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
+&trans         &alt_ime LALT LC(LS(F10)) &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // A の位置 = Alt (単体で 日本語入力 OFF) / Enter の位置 = Win+Shift+S
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -1068,11 +1070,11 @@
         };
 
         and_l2_layer {
-            display-name = "Andr L2";
+            display-name = "Pxmx L2";
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
+&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &alt_ime RALT LC(LS(F9)) &kp LG(LS(S))   // ; の位置 = Alt (単体で 日本語入力 ON) / Enter の位置 = Win+Shift+S
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
@@ -1080,11 +1082,11 @@
         };
 
         and_l3_layer {
-            display-name = "Andr L3";
+            display-name = "Pxmx L3";
             bindings = <
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
-&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
+&trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &kp LG(LS(S))   // Enter の位置 = Win+Shift+S
 &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans         &trans
                                              &trans         &trans         &trans         &trans         &trans         &trans
 &trans                                                                                                &trans   // ホイールのプッシュ
